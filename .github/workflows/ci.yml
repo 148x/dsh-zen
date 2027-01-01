@@ -28,10 +28,11 @@ jobs:
       - name: Pack workspace packages
         run: |
           mkdir -p release
-          pnpm --filter dsh-zen-egress pack --pack-destination "$GITHUB_WORKSPACE/release"
-          pnpm --filter dsh-zen-llm pack --pack-destination "$GITHUB_WORKSPACE/release"
-          pnpm --filter dsh-zen-client pack --pack-destination "$GITHUB_WORKSPACE/release"
-          pnpm --filter dsh-zen pack --pack-destination "$GITHUB_WORKSPACE/release"
+          pnpm --dir packages/zen-egress pack --pack-destination "$GITHUB_WORKSPACE/release"
+          pnpm --dir packages/llm-zen pack --pack-destination "$GITHUB_WORKSPACE/release"
+          pnpm --dir packages/zen-client pack --pack-destination "$GITHUB_WORKSPACE/release"
+          pnpm --dir packages/dsh-zen pack --pack-destination "$GITHUB_WORKSPACE/release"
+          ls -lh release/*.tgz
       - uses: actions/upload-artifact@v4
         with:
           name: dsh-zen-packages
