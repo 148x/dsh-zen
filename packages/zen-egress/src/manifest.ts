@@ -1,5 +1,5 @@
 /** Pinned runtime dependency manifest. Every download is SHA-256 verified before use. */
-export type EgressDependencyID = 'wireproxy' | 'wgcf' | 'usque' | 'tor' | 'impersonate'
+export type EgressDependencyID = 'wireproxy' | 'wgcf' | 'usque' | 'tor' | 'impersonate' | 'bun'
 export type TorTransportAssetID = 'lyrebird' | 'conjure-client'
 export type PinnedAssetID = EgressDependencyID | TorTransportAssetID
 
@@ -20,6 +20,7 @@ export const WGCF_VERSION = '2.3.1'
 export const USQUE_VERSION = '5.0.0'
 export const TOR_VERSION = '16.0.1'
 export const IMPERSONATE_VERSION = '2.3.2'
+export const BUN_VERSION = '1.4.4'
 
 const RELEASES = {
   wireproxy: 'https://github.com/windtf/wireproxy/releases/download/v1.1.3',
@@ -27,6 +28,7 @@ const RELEASES = {
   usque: 'https://github.com/Diniboy1123/usque/releases/download/v5.0.0',
   tor: 'https://archive.torproject.org/tor-package-archive/torbrowser/16.0.1',
   impersonate: 'https://github.com/lexiforest/curl-impersonate/releases/download/v2.3.2',
+  bun: 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.4',
 } as const
 
 const WIREPROXY_SHA: Record<string, string> = {
@@ -65,6 +67,15 @@ const IMPERSONATE_SHA: Record<string, string> = {
   'aarch64-linux-gnu': '35a351db883f5ce82945bd8280c727b08e27aa48594d4eb9e091d8c80e936d52',
   'x86_64-macos': '4e9fe855a34d011de88bf216c196f6957624526678b99b4f2135acc9ffa8c156',
   'arm64-macos': '638ed43cc93cb5da91f794ff23fce1735fec3dc5c09ee87cc499d802c25d2d35',
+}
+
+// Bun 1.4.4 release zips, sha256 of the archive; binarySha256 lives in the marker.
+const BUN_SHA: Record<string, string> = {
+  'linux/amd64': 'bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c',
+  'linux/arm64': 'PLACEHOLDER_ARM64',
+  'darwin/arm64': 'PLACEHOLDER_DARWIN_ARM64',
+  'darwin/amd64': 'PLACEHOLDER_DARWIN_X64',
+  'windows/amd64': 'PLACEHOLDER_WIN64',
 }
 
 function normalizeArch(arch: string): 'amd64' | 'arm64' | undefined {
@@ -137,13 +148,26 @@ export function resolveAsset(
   }
   const impCpu = a === 'amd64' ? 'x86_64' : 'arm64'
   const slug = os === 'darwin' ? `${impCpu}-macos` : `${a === 'amd64' ? 'x86_64' : 'aarch64'}-${os === 'windows' ? 'win32' : 'linux-gnu'}`
-  const sha256 = IMPERSONATE_SHA[slug]
-  if (!sha256) return undefined
-  return {
-    id: 'impersonate', name: 'curl-impersonate', version: IMPERSONATE_VERSION, platform: p, arch: cpu,
-    url: `${RELEASES.impersonate}/curl-impersonate-v${IMPERSONATE_VERSION}.${slug}.tar.gz`, sha256,
-    binary: platform === 'win32' ? 'curl-impersonate.exe' : 'curl-impersonate', archive: 'tar.gz',
+  if (id === 'impersonate') {
+    const sha256 = IMPERSONATE_SHA[slug]
+    if (!sha256) return undefined
+    return {
+      id: 'impersonate', name: 'curl-impersonate', version: IMPERSONATE_VERSION, platform: p, arch: cpu,
+      url: `${RELEASES.impersonate}/curl-impersonate-v${IMPERSONATE_VERSION}.${slug}.tar.gz`, sha256,
+      binary: platform === 'win32' ? 'curl-impersonate.exe' : 'curl-impersonate', archive: 'tar.gz',
+    }
   }
+  // The release zip nests the binary under bun-<os>-<arch>/.
+  if (id === 'bun') {
+    const sha256 = BUN_SHA[key]
+    if (!sha256 || sha256.startsWith('PLACEHOLDER')) return undefined
+    return {
+      id, name: 'bun', version: BUN_VERSION, platform: p, arch: cpu,
+      url: `${RELEASES.bun}/bun-${os}-${a}.zip`, sha256,
+      binary: `bun-${os}-${a}/${platform === 'win32' ? 'bun.exe' : 'bun'}`, archive: 'zip',
+    }
+  }
+  return undefined
 }
 
 export function missingAssetMessage(
@@ -165,6 +189,7 @@ export const dependencyEnv: Record<PinnedAssetID, string> = {
   usque: 'DSH_ZEN_USQUE_BIN',
   tor: 'DSH_ZEN_TOR_BIN',
   impersonate: 'DSH_ZEN_CURL_IMPERSONATE',
+  bun: 'DSH_ZEN_BUN_BIN',
   lyrebird: 'DSH_ZEN_LYREBIRD_BIN',
   'conjure-client': 'DSH_ZEN_CONJURE_CLIENT_BIN',
 }

@@ -36,6 +36,7 @@ const ASSET_LABEL: Record<PinnedAssetID, string> = {
   wgcf: 'wgcf',
   tor: 'Tor',
   impersonate: 'curl-impersonate',
+  bun: 'bun',
   lyrebird: 'lyrebird',
   'conjure-client': 'conjure-client',
 }

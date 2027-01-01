@@ -7,6 +7,7 @@ import type { EgressMode, EgressSnapshot, RequestLogEntry, RouteReason } from '.
 import { proxyHttpRequest } from './transport.js'
 import { isOpencodeHost } from './router.js'
 import { impersonateHttpRequest } from './impersonate.js'
+import { bunHttpRequest } from './bunsidecar.js'
 
 export interface GatewayRoute {
   readonly route: EgressMode
@@ -34,6 +35,10 @@ export interface GatewayOptions {
   readonly maxBodyBytes?: number
   /** Resolves the managed curl-impersonate binary, or undefined when unavailable. */
   readonly impersonate?: () => string | undefined
+  /** Resolves the managed bun binary; its fetch fingerprint passes the pool gate. */
+  readonly bun?: () => string | undefined
+  /** Sidecar script path handed to the bun transport. */
+  readonly bunScriptPath?: () => string
   /** Profile seed for the impersonation pick; changes on identity rotation. */
   readonly impersonateSeed?: () => string | undefined
   /** Debug sink for transport-level decisions. */
@@ -45,8 +50,23 @@ const HOP_BY_HOP = new Set([
   'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade',
 ])
 
-function readRequestBody(req: IncomingMessage, limit: number): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
+/**
+ * Encode the session tag as the proxy basic-auth username so the local Tor
+ * bridge can derive a per-session circuit; Bun fetch cannot set CONNECT
+ * headers but does send Proxy-Authorization from the proxy URL creds.
+ */
+function rewriteProxyUser(proxyUrl: string, sessionTag: string): string {
+  try {
+    const url = new URL(proxyUrl)
+    url.username = encodeURIComponent(sessionTag.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 48) || 'dsh-zen')
+    url.password = 'x'
+    return url.toString()
+  } catch {
+    return proxyUrl
+  }
+}
+
+function readRequestBody(req: IncomingMessage, limit: number): Promise<Buffer> {  return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let size = 0
     let done = false
@@ -260,22 +280,41 @@ export class EgressGateway {
     }
 
     try {
+      const bunBinary = this.options.bun?.()
       const impersonateBinary = this.options.impersonate?.()
-      if (impersonateBinary !== undefined && isOpencodeHost(map.hostname)) {
-        // Managed hosts go out through curl-impersonate: the free-pool gate
-        // scores client TLS, and undici's fingerprint gets streams cut.
-        const upstream = await impersonateHttpRequest({
-          binary: impersonateBinary,
-          target,
-          method,
-          headers: upstreamHeaders,
-          ...(bodyAllowed && body.length > 0 ? { body } : {}),
-          proxyUrl: route.proxyUrl,
-          signal: abort.signal,
-          connectTimeoutMs: Math.min(forwardTimeoutMs, 30_000),
-          ...(this.options.impersonateSeed ? { profileSeed: this.options.impersonateSeed() ?? target } : {}),
-          ...(this.options.debugLog ? { log: line => this.options.debugLog!(`impersonate ${line}`) } : {}),
-        })
+      if (isOpencodeHost(map.hostname) && (bunBinary !== undefined || impersonateBinary !== undefined)) {
+        // Managed hosts leave through a fingerprint-pinned transport: the
+        // free-pool gate scores client TLS, and undici's gets streams cut.
+        // Bun fetch first (the fingerprint stock OpenCode and every working
+        // fork rides); curl-impersonate profiles are the fallback.
+        const sidecarProxy = bunBinary !== undefined && route.proxyUrl !== undefined && map.hostname === 'opencode.ai'
+          ? rewriteProxyUser(route.proxyUrl, sessionId ?? 'dsh-zen')
+          : route.proxyUrl
+        const upstream = bunBinary !== undefined
+          ? await bunHttpRequest({
+              bunBinary,
+              scriptPath: this.options.bunScriptPath?.() ?? 'bun-proxy.mjs',
+              target,
+              method,
+              headers: upstreamHeaders,
+              ...(bodyAllowed && body.length > 0 ? { body } : {}),
+              proxyUrl: sidecarProxy,
+              signal: abort.signal,
+              connectTimeoutMs: Math.min(forwardTimeoutMs, 30_000),
+              ...(this.options.debugLog ? { log: line => this.options.debugLog!(`bun ${line}`) } : {}),
+            })
+          : await impersonateHttpRequest({
+              binary: impersonateBinary!,
+              target,
+              method,
+              headers: upstreamHeaders,
+              ...(bodyAllowed && body.length > 0 ? { body } : {}),
+              proxyUrl: route.proxyUrl,
+              signal: abort.signal,
+              connectTimeoutMs: Math.min(forwardTimeoutMs, 30_000),
+              ...(this.options.impersonateSeed ? { profileSeed: this.options.impersonateSeed() ?? target } : {}),
+              ...(this.options.debugLog ? { log: line => this.options.debugLog!(`impersonate ${line}`) } : {}),
+            })
         clearTimeout(timer)
         res.writeHead(upstream.statusCode, copyHeaders(upstream.headers))
         const status = upstream.statusCode

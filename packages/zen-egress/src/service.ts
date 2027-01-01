@@ -16,6 +16,7 @@ import { EgressHistoryStore, RotationLimiter, resolveEgressDataDir } from './per
 import { RecoveryWaveEngine, RecoveryStrikeGate } from './recovery.js'
 import { detectFreeUsageLimit, shouldHandleLimit } from './detect.js'
 import { findDependency, ensureDependency } from './deps.js'
+import { ensureSidecarScript } from './bunsidecar.js'
 import { decideRoute, parseTarget, resolveRouteProxy } from './router.js'
 import { probeDirectTrace, probeTorExit, probeWarpTrace, classifyWrongRoute } from './verify.js'
 import { WarpManager, type WarpProtocol } from './warp.js'
@@ -128,6 +129,7 @@ export class EgressService extends Service {
   private identityEpoch = 0
   private fingerprintEpoch = 0
   private readonly impersonateBootNonce = randomBytes(8).toString('hex')
+  private bunScriptPath: string
   private disposed = false
   private started = false
   private directRefreshInFlight: Promise<void> | undefined
@@ -136,6 +138,7 @@ export class EgressService extends Service {
   constructor(ctx: Context, private readonly config: EgressConfig) {
     super(ctx, 'zenEgress')
     this.dataDir = resolveEgressDataDir()
+    this.bunScriptPath = ensureSidecarScript(this.dataDir)
     this.history = new EgressHistoryStore(this.dataDir)
     this.limiter = new RotationLimiter(this.dataDir)
     this.snapshot = { mode: 'direct', phase: 'off' }
@@ -146,6 +149,8 @@ export class EgressService extends Service {
       forwardTimeoutMs: Math.max(1_000, this.config.streamFirstByteMs.get()),
       impersonate: () => this.config.impersonateTls.get() ? findDependency('impersonate', this.dataDir) : undefined,
       impersonateSeed: () => `${this.fingerprintEpoch}:${this.impersonateBootNonce}`,
+      bun: () => this.config.impersonateTls.get() ? findDependency('bun', this.dataDir) : undefined,
+      bunScriptPath: () => this.bunScriptPath,
       debugLog: line => this.logDebug(line),
     })
     this.recovery = this.makeRecovery()
@@ -792,7 +797,7 @@ export class EgressService extends Service {
     return this.snapshot
   }
 
-  /** curl-impersonate backs the browser-grade TLS path for managed hosts. */
+  /** curl-impersonate backs the fallback TLS path for managed hosts. */
   private async ensureImpersonate(): Promise<void> {
     if (!this.config.impersonateTls.get()) return
     if (findDependency('impersonate', this.dataDir)) return
@@ -804,6 +809,16 @@ export class EgressService extends Service {
       }
     } catch (error) {
       this.ctx.logger.warn(`dsh-zen: curl-impersonate install failed: ${errorText(error)}; managed requests keep the plain TLS path.`)
+    }
+    if (findDependency('bun', this.dataDir)) return
+    try {
+      const result = await ensureDependency('bun', { root: this.dataDir, timeoutMs: 120_000 })
+      this.logDebug(`bun install ok=${result.ok} ${result.ok ? result.path : result.error}`)
+      if (!result.ok) {
+        this.ctx.logger.warn(`dsh-zen: bun unavailable: ${result.error}; falling back to curl-impersonate TLS.`)
+      }
+    } catch (error) {
+      this.ctx.logger.warn(`dsh-zen: bun install failed: ${errorText(error)}; falling back to curl-impersonate TLS.`)
     }
   }
 

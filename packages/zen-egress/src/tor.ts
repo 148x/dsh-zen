@@ -232,7 +232,7 @@ export class TorHttpBridge {
       client.end('HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n')
       return
     }
-    const sessionTag = typeof req.headers['x-zen-session'] === 'string' ? req.headers['x-zen-session'] : undefined
+    const sessionTag = sessionTagOfRequest(req)
     let upstream: net.Socket
     try {
       upstream = await this.openTunnel(host, port, sessionTag)
@@ -300,6 +300,25 @@ export class TorHttpBridge {
       res.end(`Tor bridge error: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
+}
+
+/**
+ * Session tag for circuit isolation, from either the CONNECT header the
+ * gateway sends (X-Zen-Session) or the proxy basic-auth username a sidecar
+ * client encodes in its proxy URL (Bun fetch cannot set CONNECT headers).
+ */
+function sessionTagOfRequest(req: IncomingMessage): string | undefined {
+  const header = req.headers['x-zen-session']
+  if (typeof header === 'string' && header.trim().length > 0) return header
+  const auth = req.headers['proxy-authorization']
+  if (typeof auth === 'string' && auth.toLowerCase().startsWith('basic ')) {
+    try {
+      const decoded = Buffer.from(auth.slice(6).trim(), 'base64').toString('utf8')
+      const user = decoded.slice(0, decoded.indexOf(':'))
+      if (user.length > 0 && user.length <= 200) return user
+    } catch { /* fall through to the default circuit */ }
+  }
+  return undefined
 }
 
 function parseAuthority(authority: string): { host: string; port: number } | undefined {
