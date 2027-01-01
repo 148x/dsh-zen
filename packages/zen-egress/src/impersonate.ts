@@ -1,5 +1,6 @@
 /** Managed curl-impersonate transport: browser-grade TLS for managed hosts. */
 import { spawn, type ChildProcess } from 'node:child_process'
+import type http from 'node:http'
 import { PassThrough } from 'node:stream'
 import { withoutProxyEnv } from './env.js'
 import { TunnelError } from './types.js'
@@ -27,7 +28,7 @@ export interface ImpersonateResponse {
 
 export type ImpersonateStream = PassThrough & {
   statusCode: number
-  headers: Record<string, string>
+  headers: http.IncomingHttpHeaders
   complete: boolean
 }
 
@@ -117,12 +118,12 @@ export async function impersonateHttpRequest(options: ImpersonateRequestOptions)
     })
   })
 
-  const stream = await headerDone
+  const status = await headerDone
   child.stderr = null
   return {
-    statusCode: stream.statusCode,
-    headers: stream.headers,
-    stream,
+    statusCode: status.statusCode,
+    headers: status.headers as Record<string, string>,
+    stream: status,
   }
 }
 
@@ -139,7 +140,7 @@ function findHeaderSplit(buffer: Buffer): HeaderSplit | undefined {
   return { bodyStart: Math.min(crlf + 4, lf + 2) }
 }
 
-function parseHeaderBlock(text: string): { statusCode: number; headers: Record<string, string> } | undefined {
+function parseHeaderBlock(text: string): { statusCode: number; headers: http.IncomingHttpHeaders } | undefined {
   const lines = text.split(/\r?\n/)
   let status = -1
   const headers: Record<string, string> = {}
