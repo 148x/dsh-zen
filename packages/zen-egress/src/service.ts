@@ -64,7 +64,7 @@ export const DIRECT_EXIT_RETRY_MS = 15_000
 /** Bounded pool re-tests inside one rotate() call. */
 export const ROTATE_POOL_CHECK_ATTEMPTS = 3
 export const ROTATE_POOL_CHECK_TIMEOUT_MS = 20_000
-export const POOL_PROBE_TARGET = 'https://opencode.ai/zen/v1/chat/completions'
+export const POOL_PROBE_TARGET = 'https://opencode.ai/inference/openai/v1/chat/completions'
 
 interface ConnectionFetchRouteLike {
   readonly path: string
