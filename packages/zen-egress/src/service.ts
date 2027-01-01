@@ -12,7 +12,7 @@ import type { GatewayRoute } from './gateway.js'
 import { EgressHistoryStore, RotationLimiter, resolveEgressDataDir } from './persistence.js'
 import { RecoveryWaveEngine } from './recovery.js'
 import { detectFreeUsageLimit } from './detect.js'
-import { isLoopbackHost, isOpencodeHost, isPrivateHost, parseTarget } from './router.js'
+import { decideRoute, isOpencodeHost, parseTarget, resolveRouteProxy } from './router.js'
 import { probeDirectTrace, probeTorExit, probeWarpTrace, classifyWrongRoute } from './verify.js'
 import { WarpManager, type WarpProtocol } from './warp.js'
 import { TorManager } from './tor.js'
@@ -239,38 +239,20 @@ export class EgressService extends Service {
   }
 
   private decideGateway(target: string, snapshot: EgressSnapshot): GatewayRoute {
-    if (snapshot.mode === 'warp' && snapshot.phase !== 'ready' && snapshot.phase !== 'active') {
-      throw new EgressNotReadyError(snapshot)
-    }
-    if (snapshot.mode === 'tor') {
+    const decision = decideRoute(snapshot.mode, target, snapshot)
+    const proxyUrl = resolveRouteProxy(decision, snapshot)
+    if (decision.route === 'warp') {
       const parsed = parseTarget(target)
-      const isOpen = parsed ? isOpencodeHost(parsed.host) : false
-      if (isOpen && snapshot.phase !== 'ready' && snapshot.phase !== 'active') {
-        throw new EgressNotReadyError(snapshot)
+      if (parsed && parsed.url.protocol !== 'https:') {
+        throw new EgressNotReadyError(snapshot, 'Plain HTTP URLs cannot use WARP; the WARP proxy only carries HTTPS CONNECT')
       }
     }
-    const parsed = parseTarget(target)
-    if (!parsed) return { route: 'direct', reason: 'selected', host: '' }
-    const host = parsed.host
-    const routeMode = snapshot.mode
-    if (routeMode === 'direct') return { route: 'direct', reason: 'selected', host }
-    if (isLoopbackHostOrPrivate(host)) {
-      return { route: 'direct', reason: isLoopbackHostLocal(host) ? 'loopback' : 'private', host }
+    return {
+      route: decision.route,
+      reason: decision.reason,
+      host: decision.host,
+      ...(proxyUrl ? { proxyUrl } : {}),
     }
-    if (routeMode === 'tor') {
-      if (!isOpencodeHost(host)) return { route: 'direct', reason: 'not-tor-host', host }
-      if (snapshot.phase !== 'ready' && snapshot.phase !== 'active') throw new EgressNotReadyError(snapshot)
-      const proxyUrl = snapshot.tor?.httpUrl
-      if (!proxyUrl) throw new EgressNotReadyError(snapshot, 'Tor HTTP bridge endpoint is missing')
-      return { route: 'tor', reason: 'tor-host', host, proxyUrl }
-    }
-    if (snapshot.phase !== 'ready' && snapshot.phase !== 'active') throw new EgressNotReadyError(snapshot)
-    const proxyUrl = snapshot.warp?.httpUrl
-    if (!proxyUrl) throw new EgressNotReadyError(snapshot, 'WARP proxy endpoint is missing')
-    if (parsed.url.protocol !== 'https:') {
-      throw new EgressNotReadyError(snapshot, 'Plain HTTP URLs cannot use WARP; the WARP proxy only carries HTTPS CONNECT')
-    }
-    return { route: 'warp', reason: 'selected', host, proxyUrl }
   }
 
   private recordRequest(entry: RequestLogEntry): void {
@@ -287,7 +269,7 @@ export class EgressService extends Service {
   noteTokens(tokens: number): void {
     const ip = this.snapshot.exitIp
     if (!ip || !Number.isFinite(tokens) || tokens <= 0) return
-    void this.history.noteIpUsage(ip, { tokens }).then(usage => {
+    void this.history.noteIpUsage(ip, { tokens, requests: 0 }).then(usage => {
       if (!this.disposed) this.patch({ ipUsage: usage })
     }).catch(() => { /* ignore */ })
   }
@@ -733,7 +715,8 @@ export class EgressService extends Service {
       maxAttempts: Math.max(1, this.config.maxAttemptsPerWave.get()),
       retryDelayMs: Math.max(0, this.config.retryDelayMs.get()),
       beforeWave: async () => {
-        await this.resetUsage()
+        await this.history.resetUsage()
+        if (!this.disposed) this.patch({ ipUsage: [] })
         await this.burnCurrent('free-usage-limit')
       },
     })
@@ -946,12 +929,4 @@ export class EgressService extends Service {
     }
     return { kind: 'error', text: outcome.error ?? `Rotation ${outcome.status}.` }
   }
-}
-
-function isLoopbackHostLocal(host: string): boolean {
-  return isLoopbackHost(host)
-}
-
-function isLoopbackHostOrPrivate(host: string): boolean {
-  return isLoopbackHostLocal(host) || isPrivateHost(host)
 }

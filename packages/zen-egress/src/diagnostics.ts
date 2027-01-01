@@ -56,7 +56,11 @@ function structured(input: DiagnosticsInput): Record<string, unknown> {
     readiness: {
       ready: input.readiness.ready,
       mode: input.readiness.mode,
-      items: input.readiness.items.map(item => ({ ...item })),
+      items: input.readiness.items.map(item => ({
+        ...item,
+        detail: sanitizeErrorText(item.detail),
+        ...(item.hint !== undefined ? { hint: sanitizeErrorText(item.hint) } : {}),
+      })),
     },
     endpoints: {
       ...(snapshot.warp ? { warp: snapshot.warp } : {}),

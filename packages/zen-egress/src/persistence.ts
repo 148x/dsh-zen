@@ -184,19 +184,20 @@ export class EgressHistoryStore {
     return (await this.snapshot(now)).usage
   }
 
-  async noteIpUsage(ip: string | undefined | null, options: { tokens?: number } = {}, now = Date.now()): Promise<IpUsageEntry[]> {
+  async noteIpUsage(ip: string | undefined | null, options: { tokens?: number; requests?: number } = {}, now = Date.now()): Promise<IpUsageEntry[]> {
     if (!ip) return this.ipUsage(now)
     return withFileLock(this.file, async () => {
       const store = await readStore(this.file, now)
+      const requests = Math.max(0, Math.floor(options.requests ?? 1))
       const existing = store.usage.find(entry => entry.ip === ip)
       if (existing) {
-        existing.requests += 1
+        existing.requests += requests
         if (options.tokens) existing.tokens += Math.max(0, Math.floor(options.tokens))
         existing.lastAt = now
       } else {
         store.usage.unshift({
           ip,
-          requests: 1,
+          requests,
           tokens: options.tokens ? Math.max(0, Math.floor(options.tokens)) : 0,
           firstAt: now,
           lastAt: now,

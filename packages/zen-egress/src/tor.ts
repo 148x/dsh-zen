@@ -483,7 +483,8 @@ export class TorManager {
     }
 
     let proof: { ok: true; ip: string } | { ok: false; error: string } = { ok: false, error: 'Tor proof timed out' }
-    while (Date.now() < deadline) {
+    const proofDeadline = Date.now() + Math.min(60_000, Math.max(15_000, readyTimeoutMs))
+    while (Date.now() < proofDeadline) {
       if (!child.isAlive()) {
         const tail = tailLogLines(logPath, 5)
         await child.stop()
@@ -493,12 +494,12 @@ export class TorManager {
       try {
         const socket = await openSocks5Socket({
           socksHost: '127.0.0.1', socksPort, targetHost: 'check.torproject.org', targetPort: 443,
-          username: currentTorCircuitUser(), password: 'x', timeoutMs: Math.min(8_000, Math.max(500, deadline - Date.now())),
+          username: currentTorCircuitUser(), password: 'x', timeoutMs: Math.min(8_000, Math.max(500, proofDeadline - Date.now())),
         })
         socket.destroy()
         const bridge = new TorHttpBridge(socksPort)
         await bridge.start()
-        const result = await probeTorExit(bridge.url, Math.min(10_000, Math.max(500, deadline - Date.now())))
+        const result = await probeTorExit(bridge.url, Math.min(10_000, Math.max(500, proofDeadline - Date.now())))
         if (result.ok) {
           proof = result
           await bridge.close()
