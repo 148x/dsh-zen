@@ -39,7 +39,7 @@ export interface GatewayOptions {
   readonly provider: ProviderID
   readonly model?: string
   readonly sessionId?: string
-  readonly method?: 'GET' | 'POST'
+  readonly method?: 'GET' | 'HEAD' | 'POST'
   readonly headers?: Record<string, string>
   readonly body?: string
   readonly signal?: AbortSignal
