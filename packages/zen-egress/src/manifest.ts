@@ -157,14 +157,16 @@ export function resolveAsset(
       binary: platform === 'win32' ? 'curl-impersonate.exe' : 'curl-impersonate', archive: 'tar.gz',
     }
   }
-  // The release zip nests the binary under bun-<os>-<arch>/.
+  // The release zip nests the binary under bun-<os>-<arch>/; release asset
+  // names use Bun's own arch slugs (x64 / aarch64), not Node's.
   if (id === 'bun') {
     const sha256 = BUN_SHA[key]
     if (!sha256 || sha256.startsWith('PLACEHOLDER')) return undefined
+    const bunArch = a === 'amd64' ? 'x64' : 'aarch64'
     return {
       id, name: 'bun', version: BUN_VERSION, platform: p, arch: cpu,
-      url: `${RELEASES.bun}/bun-${os}-${a}.zip`, sha256,
-      binary: `bun-${os}-${a}/${platform === 'win32' ? 'bun.exe' : 'bun'}`, archive: 'zip',
+      url: `${RELEASES.bun}/bun-${os}-${bunArch}.zip`, sha256,
+      binary: `bun-${os}-${bunArch}/${platform === 'win32' ? 'bun.exe' : 'bun'}`, archive: 'zip',
     }
   }
   return undefined
