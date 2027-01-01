@@ -1,5 +1,7 @@
 /** Host-side egress service: gateway, tunnel lifecycle, rotation, recovery, and diagnostics. */
 import { randomBytes } from 'node:crypto'
+import { appendFileSync, renameSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
@@ -130,7 +132,6 @@ export class EgressService extends Service {
   private directRefreshInFlight: Promise<void> | undefined
   private directRefreshAttemptAt = 0
   private autoSwitchInFlight: Promise<boolean> | undefined
-
   constructor(ctx: Context, private readonly config: EgressConfig) {
     super(ctx, 'zenEgress')
     this.dataDir = resolveEgressDataDir()
@@ -143,7 +144,7 @@ export class EgressService extends Service {
       onRequest: (entry) => this.recordRequest(entry),
       forwardTimeoutMs: Math.max(1_000, this.config.streamFirstByteMs.get()),
       impersonate: () => this.config.impersonateTls.get() ? findDependency('impersonate', this.dataDir) : undefined,
-      debugLog: line => this.ctx.logger.info(`dsh-zen: ${line}`),
+      debugLog: line => this.logDebug(line),
     })
     this.recovery = this.makeRecovery()
     ctx.effect(() => async () => { await this.dispose() })
@@ -256,6 +257,16 @@ export class EgressService extends Service {
         'cache-control': 'no-store',
       },
     })
+  }
+
+  private logDebug(line: string): void {
+    try {
+      const file = join(this.dataDir, 'debug.log')
+      try {
+        if (statSync(file).size > 2_000_000) renameSync(file, `${file}.1`)
+      } catch { /* first line has no file yet */ }
+      appendFileSync(file, `${new Date().toISOString()} ${line}\n`, { mode: 0o600 })
+    } catch { /* debug logging must never break the request path */ }
   }
 
   private async performDirectExitRefresh(): Promise<void> {
@@ -785,6 +796,7 @@ export class EgressService extends Service {
     if (findDependency('impersonate', this.dataDir)) return
     try {
       const result = await ensureDependency('impersonate', { root: this.dataDir, timeoutMs: 60_000 })
+      this.logDebug(`impersonate install ok=${result.ok} ${result.ok ? result.path : result.error}`)
       if (!result.ok) {
         this.ctx.logger.warn(`dsh-zen: curl-impersonate unavailable: ${result.error}; managed requests keep the plain TLS path.`)
       }
@@ -976,6 +988,7 @@ export class EgressService extends Service {
       && poolAttempts > 1
     ) {
       const verdict = await this.poolGateCheck()
+      this.logDebug(`rotate ${targetMode} ${outcome.ipBefore ?? '-'} -> ${outcome.ipAfter ?? '-'} pool=${verdict} budget=${poolAttempts}`)
       if (verdict === 'limited') {
         if (outcome.ipAfter) await this.burnIp(outcome.ipAfter, 'free-usage-limit')
         this.ctx.logger.info(`dsh-zen: rotated exit ${outcome.ipAfter ?? 'unknown'} still hits the free-pool gate; rotating again.`)
@@ -1021,6 +1034,7 @@ export class EgressService extends Service {
       })
       await response.body?.cancel().catch(() => undefined)
       this.ctx.logger.info(`dsh-zen: pool gate probe on ${this.snapshot.exitIp ?? 'unknown'} -> HTTP ${response.status}`)
+      this.logDebug(`pool-gate ${this.snapshot.exitIp ?? 'unknown'} -> HTTP ${response.status} verdict=${response.status === 429 ? 'limited' : 'pass'}`)
       return response.status === 429 ? 'limited' : 'pass'
     } catch (error) {
       this.ctx.logger.info(`dsh-zen: pool gate probe error: ${errorText(error)}`)
@@ -1227,6 +1241,7 @@ export class EgressService extends Service {
     if (!detection.limit && failure.code === 'FREE_USAGE_LIMIT') {
       detection = { limit: true, reason: 'adapter-free-limit' }
     }
+    this.logDebug(`request-finish provider=${provider} status=${status} code=${failure.code ?? '-'} limit=${detection.limit} reason=${detection.reason} mode=${this.snapshot.mode} msg=${failure.message.slice(0, 120)}`)
     const snap = this.snapshot
     const mode = snap.mode
     // Direct mode has no tunnel to rotate. When auto-reset and auto-switch are
@@ -1267,9 +1282,11 @@ export class EgressService extends Service {
     })
     if (payload.signal.aborted || this.disposed) return next()
     if (result.action === 'rotate') {
+      this.logDebug(`recovery action=rotate session=${String(agent.session.id)} rotations=${result.rotations.length}`)
       return { kind: 'retry' }
     }
     if (result.action === 'continue' && result.prompt) {
+      this.logDebug(`recovery action=continue session=${String(agent.session.id)}`)
       try {
         const message = createUserMessage({
           content: [{ type: 'text', text: result.prompt }],
