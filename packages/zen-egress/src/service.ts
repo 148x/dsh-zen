@@ -11,8 +11,8 @@ import { EgressGateway } from './gateway.js'
 import type { GatewayRoute } from './gateway.js'
 import { EgressHistoryStore, RotationLimiter, resolveEgressDataDir } from './persistence.js'
 import { RecoveryWaveEngine } from './recovery.js'
-import { detectFreeUsageLimit } from './detect.js'
-import { decideRoute, isOpencodeHost, parseTarget, resolveRouteProxy } from './router.js'
+import { detectFreeUsageLimit, shouldHandleLimit } from './detect.js'
+import { decideRoute, parseTarget, resolveRouteProxy } from './router.js'
 import { probeDirectTrace, probeTorExit, probeWarpTrace, classifyWrongRoute } from './verify.js'
 import { WarpManager, type WarpProtocol } from './warp.js'
 import { TorManager } from './tor.js'
@@ -758,10 +758,6 @@ export class EgressService extends Service {
     next: () => Promise<RequestFinishAction>,
   ): Promise<RequestFinishAction> {
     if (payload.reason.kind !== 'error') return next()
-    const snap = this.snapshot
-    const mode = snap.mode
-    if (!isRotationMode(mode)) return next()
-    if (snap.phase !== 'ready' && snap.phase !== 'active') return next()
     if (payload.signal.aborted) return next()
     const provider = payload.config.provider
     if (provider !== 'opencode-zen' && provider !== 'kilo-free') return next()
@@ -770,14 +766,22 @@ export class EgressService extends Service {
       : this.config.kiloFreeBaseUrl.get()
     let host = ''
     try { host = new URL(baseUrl).hostname } catch { return next() }
-    if (provider === 'opencode-zen' && !isOpencodeHost(host)) return next()
     const failure = payload.reason.failure
     const status = failure.status ?? 0
     let detection = detectFreeUsageLimit({ url: baseUrl, status }, failure.message)
     if (!detection.limit && failure.code === 'FREE_USAGE_LIMIT') {
       detection = { limit: true, reason: 'adapter-free-limit' }
     }
-    if (!detection.limit) return next()
+    const snap = this.snapshot
+    const mode = snap.mode
+    // RequestFinishPayload carries no probe or purpose field; auxiliary
+    // ctx.llm.stream() calls with purposes bypass the agent request-finish hook.
+    if (!shouldHandleLimit(detection, {
+      mode,
+      ...(provider === 'opencode-zen' ? { host } : {}),
+    })) return next()
+    if (snap.phase !== 'ready' && snap.phase !== 'active') return next()
+    if (!isRotationMode(mode)) return next()
     const agent = payload.agent
     const depth = agent.session.header.delegationDepth
       ?? (agent.session.header.parentSession !== undefined ? 1 : 0)

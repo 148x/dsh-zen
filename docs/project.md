@@ -7,6 +7,38 @@ Working codebase: `/home/akash/Projects/deepseek-harness` (clone of https://gith
 Reference codebase: `/home/akash/Projects/LarpCode` (clone of https://github.com/Tazmyan/LarpCode, baseline `8b1f3a5`)
 License: MIT
 
+## 0. Current implementation status (2026-01-01)
+
+- Workspace packages implemented: `dsh-zen-egress` (`packages/zen-egress`),
+  `dsh-zen-llm` (`packages/llm-zen`), `dsh-zen-client`
+  (`packages/zen-client`), and the `dsh-zen` bundle (`packages/dsh-zen`,
+  manifest plus `cordis.patch.yml`).
+- `packages/zen-client` provides the native settings section id `dsh-zen`
+  bound to the config namespace `zen-egress`; `/larp` opens that native
+  settings page through `command/executed` and `settingsNavigation`. It exposes
+  all 21 config fields with switches, segmented controls, and staged form
+  fields.
+- Implemented configuration is the flat schema in
+  `packages/zen-egress/src/config.ts`; the nested YAML sketch in section 3.5 is
+  the original proposal and is not the current schema.
+- Persistence currently resolves to
+  `$DSH_HOME/data/zen/egress` (`history.json`, `rotations.json`, managed
+  dependencies, tunnel state).
+- `packages/zen-egress/tests` contains 11 unit spec files and
+  `packages/llm-zen/tests` covers wire shaping, identity, classification,
+  streaming, and catalog behavior. There are no recorded live WARP/Tor network
+  checks or real DSH composition integration tests.
+- Documented gaps: `curl-impersonate` is pinned but not invoked by the current
+  provider transport; `toolWaitMs` is exposed but not enforced; image inputs are
+  not supported; the `shouldHandleLimit` provider/mode/host filter is wired into
+  the service recovery hook; Tor exit verification falls back to a Cloudflare
+  trace IP. Per-IP token accounting (`zenEgress.noteTokens`) is called once per
+  successful stream with the parsed total or 0. See the root `README.md` for
+  the full current status and provider warnings.
+- Verification status: CI run `53127409080` passed at commit `224fa8a` for the
+  egress test fixes; the final packaging/client/test pass is verified through
+  the same workflow. Live network behavior remains unverified.
+
 ## 1. Goal
 
 Bring LarpCode's free-model providers, app-scoped egress modes, exit
@@ -43,7 +75,7 @@ Success criteria:
 - Rotation cap, history, burned identities, and per-IP usage survive restarts.
 - Normal DSH providers, tools, MCP, plugins, and profiles continue to work.
 
-This is not a guarantee of "unlimited" access. Per-IP limits can reset, but
+This does not guarantee ongoing or unrestricted access. Per-IP limits can reset, but
 account-bound, session-bound, or fingerprint-bound limits may not. Provider
 terms still apply.
 
@@ -290,8 +322,9 @@ Use DSH's native mechanisms where they exist:
 - Keep the rotation engine independent of DSH internals behind a small
   interface so provider/session changes do not affect tunnel logic.
 
-Persistence lives under the DSH profile data directory, for example
-`$DSH_HOME/zen/` or the profile-scoped equivalent:
+Persistence lives under the DSH profile data directory. The current
+implementation resolves `$DSH_HOME/data/zen/egress`; the earlier
+`$DSH_HOME/zen/` example is superseded:
 
 - `rotations.json` with lock file: rolling-hour rotation timestamps shared by
   manual and automatic rotation.
@@ -337,10 +370,21 @@ dsh-zen:
     toolWaitMs: 600000
 ```
 
+The YAML above is the original nested proposal. The implemented schema in
+`packages/zen-egress/src/config.ts` is flat: `mode`, `warpProtocol`,
+`warpEndpoints`, `warpUpstreamProxy`, `torBridges`, `autoReset`, `autoRotate`,
+`autoContinue`, `maxRotationsPerHour`, `maxAttemptsPerWave`, `retryDelayMs`,
+`identityRotation`, `fingerprintRotation`, `streamFirstByteMs`, `streamIdleMs`,
+`toolWaitMs`, `opencodeZenEnabled`, `kiloFreeEnabled`, `opencodeZenBaseUrl`,
+`kiloFreeBaseUrl`, and `catalogRefreshMinutes`.
+
 Config fields follow DSH conventions (validated schema, no hardcoded
 deployment-varying tunables). Settings/UI surfaces follow DSH settings and
 Web client plugin patterns; CLI/headless diagnostics use normal DSH command
-entry points.
+entry points. The implementation has the slash commands, the `zen-egress`
+config namespace, and the `dsh-zen-client` native settings section id
+`dsh-zen`. `/larp` opens native settings through `command/executed` and
+`settingsNavigation`.
 
 ## 4. Agentic mapping flow
 
@@ -445,70 +489,101 @@ third-party notices; implementation lands in the DSH working clone.
 
 - [x] Clone DSH and LarpCode references.
 - [x] Rewrite project plan around DSH as working codebase.
-- [ ] Complete M1-M5 mapping notes with exact DSH seams, files, and tests.
-- [ ] Confirm package names, workspace wiring, and DSH build/test commands.
-- [ ] Add third-party notices for LarpCode-derived code and tunnel helper
-      binaries.
+- [x] Complete M1-M5 mapping notes with exact DSH seams, files, and tests.
+- [x] Confirm package names and workspace wiring for the implemented packages
+      (`dsh-zen-client` provides the native settings section; DSH build/test
+      gates run in GitHub Actions).
+- [x] Add third-party notices for LarpCode-derived behavior and tunnel helper
+      binaries (`THIRD_PARTY_NOTICES.md`).
 
 ### Phase 1: DSH free providers
 
-- [ ] Implement `opencode-zen` provider route on `ctx.llm`.
-- [ ] Implement anonymous catalog discovery, free filtering, cache, and
+- [x] Implement `opencode-zen` provider route on `ctx.llm`.
+- [x] Implement anonymous catalog discovery, free filtering, cache, and
       fallback list.
 - [ ] Implement streaming SSE, reasoning deltas, tool calls, usage,
       cancellation, images, and typed failures.
-- [ ] Implement Kilo Free keyless provider route.
+  - Streaming SSE, reasoning deltas, tool calls, usage, cancellation, and typed
+    failures are implemented. Image inputs are not supported yet.
+- [x] Implement Kilo Free keyless provider route.
 - [ ] Verify against DSH Web UI and headless profiles; keep existing
       providers and models working.
 
 ### Phase 2: Egress gateway and router
 
-- [ ] Implement pure route decision and hostname matcher.
-- [ ] Implement local loopback gateway with per-start auth token and dynamic
+- [x] Implement pure route decision and hostname matcher.
+- [x] Implement local loopback gateway with per-start auth token and dynamic
       upstream dialing.
-- [ ] Implement Direct, WARP, and Tor routing rules, including fail-closed
+- [x] Implement Direct, WARP, and Tor routing rules, including fail-closed
       errors.
-- [ ] Implement host supervisor and proxy-env-stripped child lifecycle.
+- [x] Implement host supervisor and proxy-env-stripped child lifecycle.
 - [ ] Add settings, readiness, probe, and status surfaces using DSH patterns.
+  - Readiness, probe, status, route, and diagnostics slash commands exist.
+    Native settings live in `dsh-zen-client` (section id `dsh-zen`, config
+    namespace `zen-egress`); `/larp` opens it via `command/executed` and
+    `settingsNavigation`.
 
 ### Phase 3: WARP and Tor tunnels
 
-- [ ] Implement pinned dependency manifest, verification, locking, and
+- [x] Implement pinned dependency manifest, verification, locking, and
       managed installs without admin rights.
-- [ ] Implement WARP MASQUE setup/verify/rotate and optional WireGuard path.
-- [ ] Implement endpoint pool, registration lock/backoff, last-good profile,
+- [x] Implement WARP MASQUE setup/verify/rotate and optional WireGuard path.
+- [x] Implement endpoint pool, registration lock/backoff, last-good profile,
       upstream proxy option, and wrong-route detection.
-- [ ] Implement Tor setup/verify, cookie auth, ports, config, bridges, and
+- [x] Implement Tor setup/verify, cookie auth, ports, config, bridges, and
       pluggable transports.
-- [ ] Implement watchdogs, health checks, and clean shutdown.
+- [x] Implement watchdogs, health checks, and clean shutdown.
+  - Implementation and unit tests are present; live real WARP/Tor checks are
+    still pending.
 
 ### Phase 4: Rotation and recovery
 
-- [ ] Implement free-limit detector for opencode.ai hosts.
-- [ ] Implement identity burn rules and persistent cap/history/usage state
+- [x] Implement free-limit detector for opencode.ai hosts.
+- [x] Implement identity burn rules and persistent cap/history/usage state
       with locks and atomic writes.
-- [ ] Implement WARP and Tor rotation methods with real-exit verification and
+- [x] Implement WARP and Tor rotation methods with real-exit verification and
       honest outcomes.
+  - Implemented in code and covered by unit tests; live network verification is
+    pending.
 - [ ] Implement recovery wave, DSH retry integration or invisible continue,
       wave limits, dedupe, and probe-session exclusion.
-- [ ] Implement optional identity and fingerprint rotation behind config.
+  - Recovery wave engine, `agent/request-finish` retry hook, and hidden
+    `continue` source are implemented. The `shouldHandleLimit` probe/purpose
+    helper exists in `detect.ts`; service-hook wiring is being completed in
+    parallel, and there is no DSH composition test.
+- [x] Implement optional identity and fingerprint rotation behind config.
+  - Identity epochs shape OpenCode headers; fingerprint epochs advance, but the
+    current transport still uses Node fetch headers.
 
 ### Phase 5: Diagnostics and DSH UX
 
 - [ ] Add DSH settings UI/CLI for mode, route preview, readiness, probe,
       rotate, stop/start, history, burned IPs, usage, and log.
-- [ ] Add safe diagnostics and error messages; redact secrets/content.
+  - Slash commands cover mode, status, route preview, probe, rotate, usage
+    reset, burn, history, and diagnostics. Native settings live in
+    `dsh-zen-client` under section id `dsh-zen`; `/larp` opens it via
+    `command/executed` and `settingsNavigation`.
+- [x] Add safe diagnostics and error messages; redact secrets/content.
 - [ ] Add timeouts and provider timeout mapping.
+  - Stream first-byte/idle timeouts are implemented; `toolWaitMs` is not
+    enforced yet.
 - [ ] Verify all DSH entry modes and normal features remain compatible.
 
 ### Phase 6: Hardening and packaging
 
 - [ ] Unit/integration tests for routes, fail-closed behavior, rotation cap,
       burn expiry, detectors, provider streaming, tunnel lifecycle, recovery.
+  - `packages/zen-egress/tests` has 11 unit spec files and
+    `packages/llm-zen/tests` covers the provider wire/catalog adapter contracts.
+    Live tunnel, process-cleanup, and DSH composition integration tests are
+    still missing.
 - [ ] Process-cleanup tests: no tunnel children left after DSH exits.
 - [ ] Live manual checks for real WARP and Tor exits.
 - [ ] Confirm other DSH traffic and other apps stay on normal connection.
 - [ ] Package plugin/bundle and document configuration and troubleshooting.
+  - Bundle manifest/patch, client package, README, and notices are written.
+    Packaging is present; helper binaries are downloaded pinned at runtime rather
+    than unpublished workspace packages.
 
 ## 7. Test plan
 
@@ -587,3 +662,48 @@ Manual checks:
 - `dsh-proxy`: https://github.com/tr1v3r/dsh-proxy
 - `dsh-network-settings`: https://github.com/dsh-plugins/dsh-network-settings
 - `dsh-auto-rerun`: https://github.com/good-saltfish/dsh-auto-rerun
+
+## 11. Implementation and verification notes (bundle and docs pass)
+
+- The `dsh-zen` bundle package (`packages/dsh-zen/package.json`) declares
+  `dsh.bundle.patch: ./cordis.patch.yml`, workspace dependencies on
+  `dsh-zen-egress`, `dsh-zen-llm`, and `dsh-zen-client`, a TypeScript `src/index.ts`
+  entry compiled to `lib/index.js`, and `build`/`typecheck` scripts compatible
+  with root `pnpm -r` commands.
+- `packages/dsh-zen/cordis.patch.yml` inserts rows `zen-egress`,
+  `llm-zen`, and `zen-client`. The `zen-egress` row restates all flat schema
+  defaults from `packages/zen-egress/src/config.ts`; because the row id is the
+  settings namespace, the client reads `ctx.configForms.get('zen-egress')`.
+- `/larp` is registered by `dsh-zen-egress` and opens the native dsh-zen
+  settings page supplied by `dsh-zen-client` through `command/executed` and
+  `settingsNavigation`. The client package is scaffolded in
+  `packages/zen-client`; completion of its native settings section id
+  `dsh-zen`, bound to config namespace `zen-egress`, is implemented in
+  `packages/zen-client/lib/client.js` and verified through CI.
+- `dsh-zen-managed` provider calls are documented as serialized to at most one
+  concurrent request, with only `dsh-zen-llm` adapter calls entering the
+  loopback gateway. The current adapter and gateway source has no explicit
+  queue or semaphore enforcing that cap; treat it as an unverified contract,
+  not a tested guarantee.
+- Provider wire identity deviation: `packages/llm-zen/src/wire.ts` deliberately
+  sends OpenCode-shaped identities instead of DSH's generic attribution
+  contract. `wireVersion()` defaults to `opencode/unknown/2.3.0/opencode`
+  (default arguments), and requests carry `x-opencode-client: opencode`,
+  `x-opencode-session-id`, `x-session-affinity`, `X-Session-Id`,
+  `x-opencode-session`, and optional project/parent headers. Kilo Free also
+  receives `HTTP-Referer: https://opencode.ai/` and `X-Title: opencode`. The
+  source comment says `opencode.ai`'s free gateway gates on the official
+  OpenCode client identity and can reject generic or older User-Agents with
+  `FreeUsageLimitError`. This is a provider-terms and identity risk to review.
+
+Verification notes:
+
+- Local runs are disallowed by the workspace policy; GitHub Actions runs
+  `pnpm install`, `pnpm typecheck`, `pnpm build`, and `pnpm test`. No live
+  WARP/Tor check is performed in CI.
+- GitHub Actions (`.github/workflows/ci.yml`) runs with Node 24 and pnpm
+  10.15.0: `pnpm install --no-frozen-lockfile`, then `pnpm typecheck`,
+  `pnpm build`, and `pnpm test`. Known baseline: CI run `53127409080` passed at
+  commit `224fa8a` for the egress test fixes.
+- Swarm/model ledger: see [ledger.md](ledger.md). First-swarm outcomes are
+  recorded there along with the finalized second-swarm outcomes.

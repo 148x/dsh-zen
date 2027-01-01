@@ -1,0 +1,366 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { GenerateOptions, LlmError, StreamChunk } from '@deepseek-ai/dsh-llm'
+import {
+  buildHeaders,
+  buildMessages,
+  buildRequestBody,
+  classifyError,
+  classifyErrorPayload,
+  gatewayFetch,
+  identityFor,
+  streamChatCompletion,
+  wireVersion,
+  type EgressLike,
+  type ProviderSettingsLike,
+} from '../src/wire.js'
+import { KILO_FREE_MODEL_ID, KILO_RECORD, ZenCatalog, parseZenModel } from '../src/catalog.js'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+function settings(overrides: Partial<ProviderSettingsLike> = {}): ProviderSettingsLike {
+  return {
+    enabled: true,
+    baseUrl: 'https://opencode.ai/zen/v1',
+    catalogRefreshMinutes: 60,
+    streamFirstByteMs: 5_000,
+    streamIdleMs: 5_000,
+    toolWaitMs: 5_000,
+    identityRotation: false,
+    fingerprintRotation: false,
+    ...overrides,
+  }
+}
+
+function egress(overrides: Partial<EgressLike> = {}): EgressLike {
+  return {
+    gatewayEndpoint: 'http://127.0.0.1:3456',
+    gatewayToken: 'token',
+    identityRotationEpoch: 0,
+    fingerprintRotationEpoch: 0,
+    providerSettings: () => settings(),
+    ...overrides,
+  }
+}
+
+function generate(overrides: Partial<GenerateOptions> = {}): GenerateOptions {
+  return {
+    provider: 'opencode-zen',
+    model: 'big-pickle',
+    messages: [
+      { id: 'm1', role: 'user', content: [{ type: 'text', text: 'hi' }] },
+    ] as never,
+    ...overrides,
+  }
+}
+
+function sseResponse(events: unknown[], headers: Record<string, string> = {}): Response {
+  const body = events.map(event => typeof event === 'string'
+    ? `data: ${event}\n\n`
+    : `data: ${JSON.stringify(event)}\n\n`).join('')
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream', ...headers } })
+}
+
+async function collect(iterable: AsyncIterable<StreamChunk>): Promise<StreamChunk[]> {
+  const chunks: StreamChunk[] = []
+  for await (const chunk of iterable) chunks.push(chunk)
+  return chunks
+}
+
+describe('identity and request shaping', () => {
+  it('derives stable OpenCode-shaped identities and rotates only when enabled', () => {
+    const base = identityFor(generate({ sessionId: 'session-1' as never }), egress(), settings())
+    const again = identityFor(generate({ sessionId: 'session-1' as never }), egress(), settings())
+    expect(base.sessionId).toMatch(/^ses_[0-9a-zA-Z]+$/)
+    expect(base.sessionId).toBe(again.sessionId)
+    expect(base.headers['x-opencode-session-id']).toBe(base.sessionId)
+    expect(base.headers['x-session-affinity']).toBe(base.affinity)
+    expect(base.headers['X-Session-Id']).toBe(base.affinity)
+    expect(base.headers['x-opencode-client']).toBe('opencode')
+
+    const rotated = identityFor(
+      generate({ sessionId: 'session-1' as never }),
+      egress({ identityRotationEpoch: 1 }),
+      settings({ identityRotation: true }),
+    )
+    expect(rotated.sessionId).not.toBe(base.sessionId)
+    expect(rotated.affinity).not.toBe(base.affinity)
+    expect(identityFor(
+      generate({ sessionId: 'session-1' as never }),
+      egress({ identityRotationEpoch: 1 }),
+      settings({ identityRotation: false }),
+    ).sessionId).toBe(base.sessionId)
+  })
+
+  it('emits optional project and parent routing headers', () => {
+    const identity = identityFor({
+      ...generate({ sessionId: 's' as never }),
+      projectID: 'proj',
+      parentSessionId: 'parent',
+    } as never, egress(), settings())
+    expect(identity.headers['x-opencode-project']).toBe('proj')
+    expect(identity.headers['x-opencode-parent-session-id']).toBe('parent')
+    expect(identity.headers['x-parent-session-id']).toBe('parent')
+  })
+
+  it('sets the OpenCode wire user-agent and Kilo attribution headers', () => {
+    expect(wireVersion()).toBe('opencode/unknown/2.3.0/opencode')
+    const options = generate({ sessionId: 's' as never })
+    const zen = buildHeaders('opencode-zen', options, egress(), settings())
+    expect(zen.headers['user-agent']).toBe('opencode/unknown/2.3.0/opencode')
+    expect(zen.headers['content-type']).toBe('application/json')
+    expect(zen.headers['HTTP-Referer']).toBeUndefined()
+
+    const kilo = buildHeaders('kilo-free', options, egress(), settings())
+    expect(kilo.headers['HTTP-Referer']).toBe('https://opencode.ai/')
+    expect(kilo.headers['X-Title']).toBe('opencode')
+  })
+
+  it('maps messages, tools, and sampling options to OpenAI chat completions', () => {
+    const messages = buildMessages(generate({
+      system: 'system prompt',
+      messages: [
+        { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hello' }] },
+        {
+          id: 'a1', role: 'assistant', content: [
+            { type: 'tool-call', id: 'call_1', name: 'lookup', arguments: '{"q":"x"}' },
+          ],
+        },
+        { id: 't1', role: 'tool', toolCallId: 'call_1', content: [{ type: 'text', text: 'result' }] },
+      ] as never,
+    }))
+    expect(messages).toEqual([
+      { role: 'system', content: 'system prompt' },
+      { role: 'user', content: 'hello' },
+      {
+        role: 'assistant', content: null,
+        tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{"q":"x"}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: 'result' },
+    ])
+
+    const body = buildRequestBody(generate({
+      model: KILO_FREE_MODEL_ID,
+      temperature: 0.2,
+      maxTokens: 128,
+      stop: ['STOP'],
+      reasoningEffort: 'high' as never,
+      tools: [{
+        name: 'lookup',
+        description: 'Lookup',
+        parameters: { type: 'object', properties: {} },
+      } as never],
+    }), 'cache-key')
+    expect(body).toMatchObject({
+      model: KILO_FREE_MODEL_ID,
+      stream: true,
+      stream_options: { include_usage: true },
+      prompt_cache_key: 'cache-key',
+      temperature: 0.2,
+      max_tokens: 128,
+      stop: ['STOP'],
+      reasoning_effort: 'high',
+      tool_choice: 'auto',
+    })
+    expect(body.tools).toEqual([{
+      type: 'function',
+      function: { name: 'lookup', description: 'Lookup', parameters: { type: 'object', properties: {} } },
+    }])
+  })
+})
+
+describe('gateway fetch', () => {
+  it('sends GET/HEAD without a body and surfaces gateway failures', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, init })
+      return new Response('ok', { status: 200 })
+    }))
+    const response = await gatewayFetch(egress(), { target: 'https://opencode.ai/zen/v1/models', provider: 'opencode-zen', method: 'GET' })
+    expect(response.ok).toBe(true)
+    expect(calls[0]!.init.method).toBe('GET')
+    expect(calls[0]!.init.body).toBeUndefined()
+    expect((calls[0]!.init.headers as Headers).get('authorization')).toBe('Bearer token')
+
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('nope') }))
+    await expect(gatewayFetch(egress(), { target: 'https://opencode.ai', provider: 'opencode-zen' }))
+      .rejects.toMatchObject({ failure: { code: 'TRANSPORT' } })
+  })
+})
+
+describe('error classification', () => {
+  it('classifies OpenCode FreeUsageLimitError and ignores account quota siblings', () => {
+    const limit = classifyError(429, '{"error":{"type":"FreeUsageLimitError","message":"free limit"}}', new Headers({ 'retry-after': '5' }), 'https://opencode.ai/zen/v1/chat/completions')
+    expect(limit.failure).toMatchObject({ code: 'FREE_USAGE_LIMIT', status: 429, providerRetryAfterMs: 5_000 })
+
+    const inBand: LlmError = classifyErrorPayload({ error: { type: 'FreeUsageLimitError', message: 'limit' } }, new Headers(), 'https://api.opencode.ai/zen/v1/chat/completions')
+    expect(inBand.failure.code).toBe('FREE_USAGE_LIMIT')
+
+    const budget = classifyError(429, '{"error":{"type":"BudgetLimit","message":"BudgetLimit"}}', new Headers(), 'https://opencode.ai/zen/v1/chat/completions')
+    expect(budget.failure.code).toBe('RATE_LIMIT')
+
+    const kilo = classifyError(429, '{"error":{"type":"FreeUsageLimitError"}}', new Headers(), 'https://api.kilo.ai/api/gateway/chat/completions')
+    expect(kilo.failure.code).toBe('RATE_LIMIT')
+  })
+
+  it('maps common HTTP and in-band failures to stable codes', () => {
+    expect(classifyError(401, 'unauthorized', new Headers(), 'https://opencode.ai').failure.code).toBe('AUTH')
+    expect(classifyError(402, 'quota exceeded', new Headers(), 'https://opencode.ai').failure.code).toBe('QUOTA')
+    expect(classifyError(403, 'forbidden', new Headers(), 'https://opencode.ai').failure.code).toBe('AUTH')
+    expect(classifyError(400, 'maximum context length exceeded', new Headers(), 'https://opencode.ai').failure.code).toBe('CONTEXT_WINDOW_EXCEEDED')
+    expect(classifyError(500, 'server error', new Headers(), 'https://opencode.ai').failure.code).toBe('SERVER')
+    expect(classifyError(404, 'missing', new Headers(), 'https://opencode.ai').failure.code).toBe('INVALID_REQUEST')
+    expect(classifyError(422, 'weird', new Headers(), 'https://opencode.ai').failure.code).toBe('HTTP_422')
+    expect(classifyErrorPayload({ error: { status: 504, message: 'timeout' } }, undefined, 'https://opencode.ai').failure.code).toBe('TIMEOUT')
+  })
+})
+
+describe('chat stream translation', () => {
+  const options = {
+    provider: 'opencode-zen' as const,
+    target: 'https://opencode.ai/zen/v1/chat/completions',
+    model: 'big-pickle',
+    sessionId: 's',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+    firstByteMs: 5_000,
+    idleMs: 5_000,
+  }
+
+  it('streams reasoning, text, tool calls, usage, and finish in protocol order', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => sseResponse([
+      { choices: [{ delta: { reasoning_content: 'think' } }] },
+      { choices: [{ delta: { content: 'hi' } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'get', arguments: '{"a":' } }] } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '1}' } }] } }] },
+      {
+        choices: [{ delta: {}, finish_reason: 'tool_calls' }],
+        usage: {
+          prompt_tokens: 10, completion_tokens: 5, total_tokens: 15,
+          prompt_tokens_details: { cached_tokens: 2 },
+          completion_tokens_details: { reasoning_tokens: 1 },
+        },
+      },
+      '[DONE]',
+    ])))
+    const noteTokens = vi.fn()
+    const chunks = await collect(streamChatCompletion({ ...options, egress: egress({ noteTokens }) }))
+    expect(chunks.map(chunk => chunk.type)).toEqual([
+      'block-start', 'reasoning-delta',
+      'block-start', 'text-delta',
+      'block-start', 'tool-call-delta', 'tool-call-delta',
+      'block-end', 'block-end', 'block-end',
+      'usage', 'finish',
+    ])
+    expect(chunks.find(chunk => chunk.type === 'tool-call-delta')).toMatchObject({ name: 'get', argumentsDelta: '{"a":' })
+    expect(chunks.find(chunk => chunk.type === 'usage')).toEqual({
+      type: 'usage',
+      usage: {
+        inputTokens: 8, outputTokens: 5, totalTokens: 15,
+        cacheReadTokens: 2, reasoningTokens: 1,
+      },
+    })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'tool-calls' } })
+    expect(noteTokens).toHaveBeenCalledTimes(1)
+    expect(noteTokens).toHaveBeenCalledWith(15)
+  })
+
+  it('calls noteTokens once with zero when usage is absent', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => sseResponse([
+      { choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] },
+      '[DONE]',
+    ])))
+    const noteTokens = vi.fn()
+    const chunks = await collect(streamChatCompletion({ ...options, egress: egress({ noteTokens }) }))
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+    expect(noteTokens).toHaveBeenCalledTimes(1)
+    expect(noteTokens).toHaveBeenCalledWith(0)
+  })
+
+  it('throws before terminal block-end on content_filter', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => sseResponse([
+      { choices: [{ delta: { content: 'partial' } }] },
+      { choices: [{ delta: {}, finish_reason: 'content_filter' }] },
+    ])))
+    const chunks: StreamChunk[] = []
+    await expect((async () => {
+      for await (const chunk of streamChatCompletion({ ...options, egress: egress() })) chunks.push(chunk)
+    })()).rejects.toMatchObject({ failure: { code: 'CONTENT_REFUSED' } })
+    expect(chunks.some(chunk => chunk.type === 'block-end')).toBe(false)
+  })
+
+  it('classifies in-band SSE errors, malformed events, and empty streams', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => sseResponse([
+      { error: { type: 'FreeUsageLimitError', message: 'limit' } },
+    ])))
+    await expect(collect(streamChatCompletion({ ...options, egress: egress() })))
+      .rejects.toMatchObject({ failure: { code: 'FREE_USAGE_LIMIT' } })
+
+    vi.stubGlobal('fetch', vi.fn(async () => sseResponse(['{not json'])))
+    await expect(collect(streamChatCompletion({ ...options, egress: egress() })))
+      .rejects.toMatchObject({ failure: { code: 'INVALID_RESPONSE' } })
+
+    vi.stubGlobal('fetch', vi.fn(async () => sseResponse([{ choices: [{ delta: {}, finish_reason: 'stop' }] }])))
+    await expect(collect(streamChatCompletion({ ...options, egress: egress() })))
+      .rejects.toMatchObject({ failure: { code: 'EMPTY_RESPONSE' } })
+  })
+
+  it('surfaces HTTP failures with classified codes', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ error: { type: 'FreeUsageLimitError', message: 'limit' } }),
+      { status: 429, headers: { 'content-type': 'application/json' } },
+    )))
+    await expect(collect(streamChatCompletion({ ...options, egress: egress() })))
+      .rejects.toMatchObject({ failure: { code: 'FREE_USAGE_LIMIT', status: 429 } })
+  })
+})
+
+describe('catalog', () => {
+  it('parses free chat-completion models and filters paid or non-chat entries', () => {
+    expect(parseZenModel({
+      id: 'foo-free', name: 'Foo', limit: { context: 1000, output: 200 },
+      capabilities: { reasoning: { supported: true, effort: ['low', 'high'] } },
+    })).toEqual({
+      id: 'foo-free', name: 'Foo', contextWindow: 1000, maxTokens: 200, reasoningEfforts: ['low', 'high'],
+    })
+    expect(parseZenModel({ id: 'paid', cost: { text: { input: { price: 1 }, output: { price: 2 } } } })).toBeUndefined()
+    expect(parseZenModel({ id: 'embed-free', type: 'embedding' })).toBeUndefined()
+    expect(parseZenModel({ id: 'x-free', api: { 'chat-completions': {} } })).toMatchObject({ id: 'x-free' })
+    expect(parseZenModel(null)).toBeUndefined()
+  })
+
+  it('fetches the catalog lazily, caches it, and retains the last good list on failure', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      data: [
+        { id: 'foo-free', name: 'Foo', limit: { context: 1000, output: 200 } },
+        { id: 'paid', cost: { text: { input: { price: 1 } } } },
+        { id: 'foo-free', name: 'Duplicate' },
+      ],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    let now = 1_000
+    const onChanged = vi.fn()
+    const catalog = new ZenCatalog({
+      egress: () => egress(),
+      baseUrl: () => 'https://opencode.ai/zen/v1/',
+      refreshMinutes: () => 60,
+      now: () => now,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      onChanged,
+    })
+    expect((await catalog.list()).map(record => record.id)).toEqual(['foo-free'])
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect((fetchImpl.mock.calls[0] as unknown as unknown[])[0]).toBe('https://opencode.ai/zen/v1/models')
+    expect(onChanged).toHaveBeenCalledTimes(1)
+
+    now += 30_000
+    await catalog.list()
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+
+    now += 3_600_000
+    fetchImpl.mockRejectedValueOnce(new Error('offline'))
+    expect(await catalog.refresh()).toBe(false)
+    expect((await catalog.list()).map(record => record.id)).toEqual(['foo-free'])
+    expect(KILO_RECORD.id).toBe(KILO_FREE_MODEL_ID)
+  })
+})

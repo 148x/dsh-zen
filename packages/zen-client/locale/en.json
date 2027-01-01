@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "dsh-zen Egress & Free Models",
+    "description": "Configure Direct/WARP/Tor egress, rotation, recovery, and keyless OpenCode Zen and Kilo Free providers."
+  }
+}

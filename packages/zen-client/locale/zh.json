@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "dsh-zen 出口与免费模型",
+    "description": "配置 Direct/WARP/Tor 出口、轮换、恢复，以及无需密钥的 OpenCode Zen 与 Kilo Free 提供商。"
+  }
+}

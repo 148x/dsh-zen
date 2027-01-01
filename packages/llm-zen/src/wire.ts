@@ -30,6 +30,8 @@ export interface EgressLike {
   readonly identityRotationEpoch: number
   readonly fingerprintRotationEpoch: number
   providerSettings(provider: ProviderID): ProviderSettingsLike
+  /** Optional host accounting hook: called once after a stream parses successfully. */
+  noteTokens?(tokens: number): void
 }
 
 export interface GatewayOptions {
@@ -66,11 +68,13 @@ export async function gatewayFetch(egress: EgressLike, options: GatewayOptions):
     controller.abort(new Error(`request timed out after ${timeoutMs}ms`))
   }, timeoutMs)
   timer.unref?.()
+  const method = options.method ?? 'POST'
+  const bodyAllowed = method !== 'GET' && method !== 'HEAD'
   try {
     return await fetch(egress.gatewayEndpoint, {
-      method: 'POST',
+      method,
       headers: gatewayHeaders(egress, options),
-      body: options.body ?? '',
+      ...(bodyAllowed ? { body: options.body ?? '' } : {}),
       signal: controller.signal,
       redirect: 'manual',
     })
@@ -128,8 +132,22 @@ function openCodeSessionId(seed: string): string {
   return `ses_${timePrefix}${tail}`
 }
 
+/** Optional parent/project routing metadata a caller may attach beyond DSH's base GenerateOptions. */
+export interface IdentityOptions extends GenerateOptions {
+  readonly projectId?: unknown
+  readonly projectID?: unknown
+  readonly parentSessionId?: unknown
+  readonly parentID?: unknown
+}
+
+function optionalString(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim().length > 0) return value
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return undefined
+}
+
 export function identityFor(
-  options: GenerateOptions,
+  options: IdentityOptions,
   egress: EgressLike,
   settings: ProviderSettingsLike,
 ): { sessionId: string; affinity: string; cacheKey: string; headers: Record<string, string> } {
@@ -140,12 +158,22 @@ export function identityFor(
   const sessionId = openCodeSessionId(seed)
   const affinity = `ses_${shortHash(`${seed}\u0000affinity`).toString('hex')}`.slice(0, 68)
   const cacheKey = /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity
+  const wireOptions = options as IdentityOptions
+  const project = optionalString(wireOptions.projectID) ?? optionalString(wireOptions.projectId)
+  const parent = optionalString(wireOptions.parentSessionId) ?? optionalString(wireOptions.parentID)
   const headers: Record<string, string> = {
     'x-opencode-session-id': sessionId,
+    ...(parent !== undefined ? {
+      'x-opencode-parent-session-id': parent,
+      'x-parent-session-id': parent,
+    } : {}),
     'x-session-affinity': affinity,
-    'x-session-id': affinity,
+    // Exact LarpCode casing. Fetch Headers and HTTP/1 lower-case field names on the
+    // wire, so `new Headers(...).get('x-session-id')` and the raw record key both work.
+    'X-Session-Id': affinity,
     'x-opencode-session': affinity,
     'x-opencode-client': 'opencode',
+    ...(project !== undefined ? { 'x-opencode-project': project } : {}),
   }
   return { sessionId, affinity, cacheKey, headers }
 }
@@ -243,7 +271,7 @@ export function buildRequestBody(
 
 export function buildHeaders(
   provider: ProviderID,
-  options: GenerateOptions,
+  options: IdentityOptions,
   egress: EgressLike,
   settings: ProviderSettingsLike,
 ): { headers: Record<string, string>; cacheKey: string; sessionId: string } {
@@ -252,14 +280,132 @@ export function buildHeaders(
     'content-type': 'application/json',
     accept: 'text/event-stream',
     ...identity.headers,
+    // Deliberate deviation from DSH's `attributionHeaders()` contract: opencode.ai's
+    // free gateway gates on the official OpenCode client identity and rejects generic
+    // or older User-Agents with FreeUsageLimitError. Keep the OpenCode wire UA for
+    // provider identity on every managed request rather than the DSH product token.
+    'user-agent': wireVersion(),
   }
-  if (provider === 'opencode-zen') {
-    headers['user-agent'] = wireVersion()
-  } else {
+  if (provider === 'kilo-free') {
     headers['HTTP-Referer'] = 'https://opencode.ai/'
     headers['X-Title'] = 'opencode'
   }
   return { headers, cacheKey: identity.cacheKey, sessionId: identity.sessionId }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function parseJsonRecord(text: string): Record<string, unknown> | undefined {
+  try {
+    return asRecord(JSON.parse(text))
+  } catch {
+    return undefined
+  }
+}
+
+function validHttpStatus(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599
+    ? value
+    : undefined
+}
+
+function payloadStatus(record: Record<string, unknown>, errRecord: Record<string, unknown> | undefined): number | undefined {
+  for (const value of [
+    record.status, record.statusCode, record.status_code,
+    errRecord?.status, errRecord?.statusCode, errRecord?.status_code,
+  ]) {
+    const status = validHttpStatus(value)
+    if (status !== undefined) return status
+  }
+  for (const value of [record.code, errRecord?.code]) {
+    const status = validHttpStatus(value)
+    if (status !== undefined) return status
+  }
+  return undefined
+}
+
+function errorDetail(record: Record<string, unknown> | undefined, bodyText: string): string {
+  const errorNode = record?.error
+  const errRecord = asRecord(errorNode)
+  const detailParts: string[] = []
+  if (typeof errorNode === 'string' && errorNode.trim().length > 0) detailParts.push(errorNode)
+  if (typeof record?.type === 'string' && record.type !== 'error') detailParts.push(record.type)
+  if (typeof errRecord?.type === 'string') detailParts.push(errRecord.type)
+  if (typeof errRecord?.name === 'string') detailParts.push(errRecord.name)
+  if (typeof errRecord?.code === 'string' || typeof errRecord?.code === 'number') detailParts.push(String(errRecord.code))
+  if (typeof errRecord?.message === 'string') detailParts.push(errRecord.message)
+  if (typeof record?.code === 'string' || typeof record?.code === 'number') detailParts.push(String(record.code))
+  if (typeof record?.message === 'string') detailParts.push(record.message)
+  if (typeof record?.detail === 'string') detailParts.push(record.detail)
+  const joined = detailParts.join(' ').replace(/\s+/g, ' ').trim()
+  if (joined.length > 0) return joined
+  return bodyText.trim().slice(0, 500)
+}
+
+const CONTEXT_DETAIL = /context[\s_-](?:length|window)|maximum context|too\s+(?:large|long)|context[\s_-]*(?:exceeded|overflow)|max(?:imum)?\s+context/i
+const RATE_LIMIT_DETAIL = /\b(?:rate[\s_-]*limit(?:ed|s)?|too many requests|throttl(?:ed|ing)?|resource_exhausted|slow_down)\b/i
+const QUOTA_DETAIL = /\b(?:quota|usage[\s_-]+limit|budget|credits?|balance)\b|\binsufficient[\s_-]+(?:quota|balance|credits?)\b|\bBudgetLimit\b|\bGoUsageLimitError\b/i
+const AUTH_DETAIL = /\b(?:unauthori[sz]ed|forbidden|invalid[\s_-]*(?:api[\s_-]*)?key|invalid[\s_-]*token|authentication|sign[\s_-]*in)\b/i
+const TIMEOUT_DETAIL = /\b(?:timed?[\s_-]*out|timeout|gateway[\s_-]*timeout)\b/i
+const SERVER_DETAIL = /\b(?:internal[\s_-]*(?:server[\s_-]*)?error|server[\s_-]*error|service[\s_-]*unavailable|overload(?:ed)?|bad[\s_-]*gateway|upstream|at[\s_-]*capacity|provider[\s_-]*returned[\s_-]*an?[\s_-]*error)\b/i
+
+function classifyFailure(
+  status: number | undefined,
+  bodyText: string,
+  headers: Headers | undefined,
+  url: string,
+  parsed?: Record<string, unknown>,
+): LlmError {
+  const record = parsed ?? parseJsonRecord(bodyText)
+  const detail = errorDetail(record, bodyText)
+  const message = detail || (status !== undefined ? `Provider returned HTTP ${status}` : 'Provider returned an error')
+
+  let host = ''
+  try { host = new URL(url).hostname.toLowerCase() } catch { host = '' }
+  const opencodeHost = host === 'opencode.ai' || host.endsWith('.opencode.ai')
+  // In-band SSE error payloads have no HTTP status of their own. Accept a missing
+  // status for them, while HTTP responses still only qualify on 429/403.
+  const freeLimit = opencodeHost
+    && (status === undefined || status === 429 || status === 403)
+    && /FreeUsageLimitError/.test(bodyText.length > 0 ? bodyText : detail)
+    && !/\b(?:BudgetLimit|GoUsageLimitError)\b/.test(bodyText)
+  if (freeLimit) {
+    return failureError(message, 'FREE_USAGE_LIMIT', {
+      ...(status !== undefined ? { status } : {}),
+      ...retryAfterFacts(headers, status, bodyText),
+    })
+  }
+
+  let code: string
+  if (status !== undefined) {
+    if (status === 429) code = 'RATE_LIMIT'
+    else if (status === 402) code = 'QUOTA'
+    else if (status === 401) code = 'AUTH'
+    else if (status === 403) code = QUOTA_DETAIL.test(detail) ? 'QUOTA' : 'AUTH'
+    else if (status === 408 || status === 504) code = 'TIMEOUT'
+    else if (status >= 500) code = 'SERVER'
+    else if (status >= 400) {
+      if (CONTEXT_DETAIL.test(detail)) code = 'CONTEXT_WINDOW_EXCEEDED'
+      else if (RATE_LIMIT_DETAIL.test(detail)) code = 'RATE_LIMIT'
+      else if (QUOTA_DETAIL.test(detail)) code = 'QUOTA'
+      else code = 'INVALID_REQUEST'
+    } else code = `HTTP_${status}`
+  } else if (CONTEXT_DETAIL.test(detail)) code = 'CONTEXT_WINDOW_EXCEEDED'
+  else if (RATE_LIMIT_DETAIL.test(detail)) code = 'RATE_LIMIT'
+  else if (QUOTA_DETAIL.test(detail)) code = 'QUOTA'
+  else if (AUTH_DETAIL.test(detail)) code = 'AUTH'
+  else if (TIMEOUT_DETAIL.test(detail)) code = 'TIMEOUT'
+  else if (SERVER_DETAIL.test(detail)) code = 'SERVER'
+  else code = 'UNKNOWN'
+
+  return failureError(message, code, {
+    ...(status !== undefined ? { status } : {}),
+    ...retryAfterFacts(headers, status, bodyText),
+  })
 }
 
 export function classifyError(
@@ -268,57 +414,31 @@ export function classifyError(
   headers: Headers | undefined,
   url: string,
 ): LlmError {
-  let parsed: unknown
-  try { parsed = JSON.parse(bodyText) } catch { parsed = undefined }
-  const record = parsed !== null && typeof parsed === 'object' ? parsed as Record<string, unknown> : undefined
-  const errorNode = record?.error
-  const errRecord = errorNode !== null && typeof errorNode === 'object'
-    ? errorNode as Record<string, unknown>
-    : undefined
-  const detailParts: string[] = []
-  if (typeof errorNode === 'string') detailParts.push(errorNode)
-  if (typeof errRecord?.type === 'string') detailParts.push(errRecord.type)
-  if (typeof errRecord?.code === 'string' || typeof errRecord?.code === 'number') detailParts.push(String(errRecord.code))
-  if (typeof errRecord?.message === 'string') detailParts.push(errRecord.message)
-  if (typeof record?.message === 'string') detailParts.push(record.message)
-  if (detailParts.length === 0 && bodyText.trim().length > 0) detailParts.push(bodyText.trim().slice(0, 500))
-  const detail = detailParts.join(' ').replace(/\s+/g, ' ').trim()
-  const message = detail || `Provider returned HTTP ${status}`
+  return classifyFailure(status, bodyText, headers, url)
+}
 
-  let host = ''
-  try { host = new URL(url).hostname.toLowerCase() } catch { host = '' }
-  const opencodeHost = host === 'opencode.ai' || host.endsWith('.opencode.ai')
-  const freeLimit = opencodeHost && (status === 429 || status === 403)
-    && /FreeUsageLimitError/.test(bodyText)
-    && !/\b(?:BudgetLimit|GoUsageLimitError)\b/.test(bodyText)
-  if (freeLimit) {
-    return failureError(message, 'FREE_USAGE_LIMIT', {
-      status,
-      ...retryAfterFacts(headers, status, bodyText),
-    })
+/**
+ * Classify an in-band provider error object (such as an SSE `{ error: ... }`
+ * payload) using its own status/code/message rather than an assumed HTTP status.
+ */
+export function classifyErrorPayload(
+  payload: unknown,
+  headers: Headers | undefined,
+  url: string,
+): LlmError {
+  const record = asRecord(payload)
+  if (record === undefined) {
+    const text = typeof payload === 'string' ? payload : JSON.stringify(payload) ?? ''
+    return classifyFailure(undefined, text, headers, url)
   }
-
-  let code: string
-  if (status === 429) code = 'RATE_LIMIT'
-  else if (status === 402) code = 'QUOTA'
-  else if (status === 401) code = 'AUTH'
-  else if (status === 403) code = /\b(?:quota|usage limit|budget|credit|balance)\b/i.test(detail) ? 'QUOTA' : 'AUTH'
-  else if (status === 408 || status === 504) code = 'TIMEOUT'
-  else if (status >= 500) code = 'SERVER'
-  else if (status >= 400 && status < 500) {
-    code = /context[ _-](?:length|window)|too (?:large|long)|maximum context/i.test(detail)
-      ? 'CONTEXT_WINDOW_EXCEEDED'
-      : 'INVALID_REQUEST'
-  } else code = `HTTP_${status}`
-  return failureError(message, code, {
-    status,
-    ...retryAfterFacts(headers, status, bodyText),
-  })
+  const rawText = JSON.stringify(payload)
+  const errRecord = asRecord(record.error)
+  return classifyFailure(payloadStatus(record, errRecord), rawText, headers, url, record)
 }
 
 function retryAfterFacts(
   headers: Headers | undefined,
-  status: number,
+  status: number | undefined,
   bodyText: string,
 ): { providerRetryAfterMs?: number } {
   const retryAfter = headers?.get('retry-after')
@@ -412,36 +532,62 @@ function translatedChunksForJson(state: AssembledState, payload: Record<string, 
   }
 
   if (Array.isArray(d.tool_calls)) {
-    for (const rawCall of d.tool_calls) {
+    for (let position = 0; position < d.tool_calls.length; position++) {
+      const rawCall = d.tool_calls[position]
       if (rawCall === null || typeof rawCall !== 'object') continue
       const call = rawCall as Record<string, unknown>
-      const toolIndex = typeof call.index === 'number' ? call.index : state.tools.size
       const fn = call.function !== null && typeof call.function === 'object'
         ? call.function as Record<string, unknown>
         : undefined
+      const callId = typeof call.id === 'string' && call.id.length > 0 ? call.id : undefined
+      const namePart = typeof fn?.name === 'string' && fn.name.length > 0 ? fn.name : undefined
+      const argPart = typeof fn?.arguments === 'string' ? fn.arguments : ''
+      const explicitIndex = typeof call.index === 'number' && Number.isInteger(call.index) && call.index >= 0
+        ? call.index
+        : undefined
+      let toolIndex = explicitIndex
+      if (toolIndex === undefined && callId !== undefined) {
+        for (const [key, candidate] of state.tools) {
+          if (candidate.id === callId) { toolIndex = key; break }
+        }
+      }
+      if (toolIndex === undefined && state.tools.size > 0 && callId === undefined && namePart === undefined) {
+        // Continuation chunk for the sole active tool when the provider omits `index`.
+        if (state.tools.size === 1) toolIndex = state.tools.keys().next().value as number
+      }
+      if (toolIndex === undefined) {
+        if (state.tools.has(position)) {
+          let next = position
+          while (state.tools.has(next)) next++
+          toolIndex = next
+        } else {
+          toolIndex = position
+        }
+      }
       let tool = state.tools.get(toolIndex)
+      const isNew = tool === undefined
       if (tool === undefined) {
         const blockIndex = state.nextIndex++
-        const id = typeof call.id === 'string' && call.id.length > 0 ? call.id : `call_${toolIndex}`
-        const name = typeof fn?.name === 'string' ? fn.name : ''
+        const id = callId ?? `call_${toolIndex}`
+        const name = namePart ?? ''
         tool = { blockIndex, id, name, arguments: '' }
         state.tools.set(toolIndex, tool)
         state.blocks.push({ index: blockIndex, block: { type: 'tool-call', id: id as ToolCallBlock['id'], name, arguments: '' } })
         chunks.push({ type: 'block-start', index: blockIndex, blockType: 'tool-call' })
-        chunks.push({
-          type: 'tool-call-delta',
-          index: blockIndex,
-          id: tool.id as ToolCallBlock['id'],
-          ...(name.length > 0 ? { name } : {}),
-          argumentsDelta: '',
-        })
       }
-      if (typeof call.id === 'string' && call.id.length > 0) tool.id = call.id
-      const namePart = typeof fn?.name === 'string' ? fn.name : undefined
-      if (namePart !== undefined && namePart.length > 0) tool.name = namePart
-      const argPart = typeof fn?.arguments === 'string' ? fn.arguments : ''
+      const previousId = tool.id
+      let emittedName: string | undefined
+      if (callId !== undefined && callId !== tool.id) tool.id = callId
+      if (namePart !== undefined) {
+        const merged = mergeToolName(tool.name, namePart)
+        if (merged !== tool.name) {
+          tool.name = merged
+          emittedName = merged
+        }
+      }
+      if (isNew && namePart !== undefined && emittedName === undefined) emittedName = tool.name
       if (argPart.length > 0) tool.arguments += argPart
-      if (content === undefined && reasoning === undefined) state.hadOutput = true
+      state.hadOutput = true
       const entry = state.blocks.find(block => block.index === tool.blockIndex)
       if (entry) entry.block = {
         type: 'tool-call',
@@ -449,36 +595,64 @@ function translatedChunksForJson(state: AssembledState, payload: Record<string, 
         name: tool.name,
         arguments: tool.arguments,
       }
-      chunks.push({
-        type: 'tool-call-delta',
-        index: tool.blockIndex,
-        id: tool.id as ToolCallBlock['id'],
-        ...(namePart !== undefined && namePart.length > 0 ? { name: namePart } : {}),
-        argumentsDelta: argPart,
-      })
+      const idChanged = previousId !== tool.id
+      if (isNew || idChanged || emittedName !== undefined || argPart.length > 0) {
+        chunks.push({
+          type: 'tool-call-delta',
+          index: tool.blockIndex,
+          id: tool.id as ToolCallBlock['id'],
+          ...(emittedName !== undefined ? { name: emittedName } : {}),
+          argumentsDelta: argPart,
+        })
+      }
     }
   }
 }
 
+function mergeToolName(existing: string, incoming: string): string {
+  if (incoming.length === 0) return existing
+  if (existing.length === 0 || existing === incoming) return incoming
+  if (incoming.startsWith(existing)) return incoming
+  if (existing.startsWith(incoming)) return existing
+  return existing + incoming
+}
+
+function finiteNonNegative(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
 function parseUsage(raw: Record<string, unknown>): TokenUsage | undefined {
-  const prompt = typeof raw.prompt_tokens === 'number' ? raw.prompt_tokens : undefined
-  const completion = typeof raw.completion_tokens === 'number' ? raw.completion_tokens : undefined
-  if (prompt === undefined && completion === undefined) return undefined
-  const total = typeof raw.total_tokens === 'number' ? raw.total_tokens : undefined
+  const prompt = finiteNonNegative(raw.prompt_tokens)
+  const completion = finiteNonNegative(raw.completion_tokens)
+  const rawTotal = finiteNonNegative(raw.total_tokens)
+  if (prompt === undefined && completion === undefined && rawTotal === undefined) return undefined
   const promptDetails = raw.prompt_tokens_details !== null && typeof raw.prompt_tokens_details === 'object'
     ? raw.prompt_tokens_details as Record<string, unknown> : undefined
   const completionDetails = raw.completion_tokens_details !== null && typeof raw.completion_tokens_details === 'object'
     ? raw.completion_tokens_details as Record<string, unknown> : undefined
-  const cached = typeof promptDetails?.cached_tokens === 'number' ? promptDetails.cached_tokens : 0
-  const reasoning = typeof completionDetails?.reasoning_tokens === 'number' ? completionDetails.reasoning_tokens : 0
-  const usage: TokenUsage = {
-    inputTokens: Math.max(0, (prompt ?? 0) - cached),
-    outputTokens: completion ?? 0,
-    ...(total !== undefined ? { totalTokens: total } : {}),
+  const cached = finiteNonNegative(promptDetails?.cached_tokens)
+    ?? finiteNonNegative(raw.cache_read_input_tokens) ?? 0
+  const cacheWrite = finiteNonNegative(promptDetails?.cache_creation_tokens)
+    ?? finiteNonNegative(raw.cache_creation_input_tokens)
+  const reasoning = finiteNonNegative(completionDetails?.reasoning_tokens) ?? 0
+  const aggregatePrompt = prompt ?? (rawTotal !== undefined && completion === undefined ? rawTotal : 0)
+  const aggregateCompletion = completion ?? 0
+  const inputTokens = Math.max(0, aggregatePrompt - cached)
+  const derivedTotal = inputTokens + cached + (cacheWrite ?? 0) + aggregateCompletion
+  const totalTokens = rawTotal ?? derivedTotal
+  return {
+    inputTokens,
+    outputTokens: aggregateCompletion,
+    totalTokens,
     ...(cached > 0 ? { cacheReadTokens: cached } : {}),
+    ...(cacheWrite !== undefined && cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
     ...(reasoning > 0 ? { reasoningTokens: reasoning } : {}),
   }
-  return usage
+}
+
+function usageTotal(usage: TokenUsage): number {
+  return usage.totalTokens
+    ?? usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0) + usage.outputTokens
 }
 
 export interface ChatStreamOptions {
@@ -581,9 +755,8 @@ export async function* streamChatCompletion(options: ChatStreamOptions): AsyncIt
       }
       if (payload === null || typeof payload !== 'object') return false
       const record = payload as Record<string, unknown>
-      if (record.error !== undefined) {
-        const raw = JSON.stringify(record)
-        throw classifyError(429, raw, response.headers, options.target)
+      if ((record.error !== undefined && record.error !== null) || record.type === 'error') {
+        throw classifyErrorPayload(record, response.headers, options.target)
       }
       translatedChunksForJson(state, record, chunks)
       return false
@@ -640,16 +813,19 @@ export async function* streamChatCompletion(options: ChatStreamOptions): AsyncIt
       }
     }
 
-    for (const entry of state.blocks) {
-      yield { type: 'block-end', index: entry.index, block: entry.block }
-    }
     if (!state.hadOutput && state.blocks.length === 0) {
+      if (state.usage !== undefined) yield { type: 'usage', usage: state.usage }
       throw failureError('Provider returned an empty response', 'EMPTY_RESPONSE')
     }
     if (state.finishReason === 'content_filter') {
+      if (state.usage !== undefined) yield { type: 'usage', usage: state.usage }
       throw failureError('Provider refused the request content', 'CONTENT_REFUSED')
     }
+    for (const entry of state.blocks) {
+      yield { type: 'block-end', index: entry.index, block: entry.block }
+    }
     if (state.usage !== undefined) yield { type: 'usage', usage: state.usage }
+    egress.noteTokens?.(state.usage === undefined ? 0 : usageTotal(state.usage))
     const reason = mapFinishReason(state.finishReason, state.tools.size > 0)
     yield {
       type: 'finish',

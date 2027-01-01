@@ -1,0 +1,37 @@
+# The dsh-zen bundle patch: inserts the managed free-model stack over a
+# base-backed profile. The host settings namespace for the egress config is the
+# row id `zen-egress`, so the client reads ctx.configForms.get('zen-egress').
+# Row config defaults mirror packages/zen-egress/src/config.ts; a later patch
+# replaces the whole config and must restate every key it depends on.
+
+- insert:
+    - id: zen-egress
+      name: dsh-zen-egress
+      config:
+        mode: direct
+        warpProtocol: masque
+        warpEndpoints: []
+        warpUpstreamProxy: ''
+        torBridges: []
+        autoReset: true
+        autoRotate: true
+        autoContinue: true
+        maxRotationsPerHour: 30
+        maxAttemptsPerWave: 5
+        retryDelayMs: 1000
+        identityRotation: false
+        fingerprintRotation: false
+        streamFirstByteMs: 90000
+        streamIdleMs: 120000
+        toolWaitMs: 120000
+        opencodeZenEnabled: true
+        kiloFreeEnabled: true
+        opencodeZenBaseUrl: 'https://opencode.ai/zen/v1'
+        kiloFreeBaseUrl: 'https://api.kilo.ai/api/gateway'
+        catalogRefreshMinutes: 60
+
+    - id: llm-zen
+      name: dsh-zen-llm
+
+    - id: zen-client
+      name: dsh-zen-client

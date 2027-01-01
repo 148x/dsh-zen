@@ -7,11 +7,43 @@ Living map of DSH seams and LarpCode references for the workstreams in
 
 | Pass | Scope | State |
 | --- | --- | --- |
-| M1 | DSH LLM provider, catalog, plugin composition | Mapped |
-| M2 | DSH settings, Web UI, CLI, profiles, data dirs, packaging | Mapped |
-| M3 | DSH retry, failures, streaming, recovery/injection | Mapped |
-| M4 | Tunnel lifecycle, WARP/Tor helpers, dependencies, supervisor | Reference mapped; DSH host seam pending M2 |
-| M5 | Rotation/state/persistence contract | Reference mapped; DSH data-dir seam pending M2 |
+| M1 | DSH LLM provider, catalog, plugin composition | Mapped; implemented in `packages/llm-zen` |
+| M2 | DSH settings, Web UI, CLI, profiles, data dirs, packaging | Mapped; bundle/config/commands and native settings client implemented |
+| M3 | DSH retry, failures, streaming, recovery/injection | Mapped; recovery hook implemented with provider/mode/host filter |
+| M4 | Tunnel lifecycle, WARP/Tor helpers, dependencies, supervisor | Mapped; implemented in `packages/zen-egress`, live checks pending |
+| M5 | Rotation/state/persistence contract | Mapped; implemented in `packages/zen-egress`, live checks pending |
+
+## Implementation snapshot (2026-01-01)
+
+- `packages/llm-zen` (`dsh-zen-llm`) implements `opencode-zen` and `kilo-free`
+  on `ctx.llm`, with free-catalog filtering, fallback record list, SSE
+  translation, reasoning, tool calls, usage, cancellation, and typed failures.
+  Images are not supported. Unit tests cover wire shaping, identity, error
+  classification, streaming, catalog filtering, and caching.
+- `packages/zen-egress` (`dsh-zen-egress`) implements the `zenEgress` service,
+  loopback gateway, router, Direct/WARP/Tor managers, pinned dependency install,
+  rotation/recovery engine, persistence, redacted diagnostics, and slash
+  commands. Unit tests cover the implemented modules; no live WARP/Tor check
+  is recorded. `zenEgress.noteTokens` is called once per successful stream with
+  parsed token usage or 0. `shouldHandleLimit` filters provider, mode, and host
+  in the service recovery hook.
+- `packages/dsh-zen` (`dsh-zen`) is the bundle package with
+  `dsh.bundle.patch: ./cordis.patch.yml`. Its patch inserts `zen-egress`,
+  `llm-zen`, and `zen-client` rows.
+- `packages/zen-client` (`dsh-zen-client`) ships the native settings section
+  id `dsh-zen`, bound to config namespace `zen-egress`; `/larp` opens it
+  through `command/executed` and `settingsNavigation`. The browser half is
+  `lib/client.js`, with locale metadata files in `locale/`.
+- Current config is the flat schema in
+  `packages/zen-egress/src/config.ts`, not the nested sketch in `project.md`.
+  Persistence uses `$DSH_HOME/data/zen/egress`; history caps are 100 rotations,
+  200 burned identities, and 200 usage entries.
+- Gaps recorded in the root README: `curl-impersonate` is pinned but not
+  invoked; `toolWaitMs` is not enforced; Tor verification falls back to a
+  Cloudflare trace IP.
+- Verification: CI run `53127409080` passed at commit `224fa8a` for egress
+  tests; the final packaging/client/test pass runs through the same workflow.
+  Live network verification remains pending.
 
 ## M1: DSH LLM provider and plugin composition
 
@@ -448,17 +480,35 @@ Source: `/home/akash/Projects/LarpCode` (baseline `8b1f3a5`).
 
 ### Licensing
 
-- LarpCode is MIT (`LICENSE`, `THIRD_PARTY_NOTICES.md`, `VENDOR.md`).
-- Binary notices: `wireproxy` (ISC), `wgcf` (MIT), `usque`, Tor Expert
-  Bundle (BSD-3-Clause), `curl-impersonate` (MIT). Keep notices for any
-  copied/adapted code and managed binaries.
+- LarpCode is MIT (`LICENSE`, `THIRD_PARTY_NOTICES.md`, `VENDOR.md`), with its
+  license notice naming `Copyright (c) 2025 opencode`.
+- Binary notices: `wireproxy` v1.1.3 (ISC), `wgcf` v2.3.1 (MIT), `usque`
+  v5.0.0 (MIT), Tor Expert Bundle v16.0.1 (BSD-3-Clause), and
+  `curl-impersonate` v2.3.2 (MIT, lexiforest fork). DSH, cordis, and
+  schemastery are MIT.
+- `THIRD_PARTY_NOTICES.md` in this repository records these notices and notes
+  that LarpCode is a behavioral/implementation reference with no vendored source
+  file. Keep notices current if copied/adapted code or managed binaries change.
 
 ## Open mapping decisions
 
 1. Custom dedicated adapter for managed routes vs. pi-ai provider rows:
-   dedicated adapter is preferred for anonymous catalog filtering, request
-   identity headers, gateway routing, and custom failure handling.
+   resolved: a dedicated adapter in `packages/llm-zen` handles anonymous
+   catalog filtering, request identity headers, gateway routing, and custom
+   failure handling.
 2. Host-side egress service mounting and profile-scoped state location need
    M2 results.
+   - Resolved: `dsh-zen-egress` provides the host-side `zenEgress` service, and
+     persistence uses `$DSH_HOME/data/zen/egress` through DSH data-path helpers.
 3. Recovery hook choice (DSH retry vs. hidden continue) needs M3 results.
+   - Resolved: the service binds `agent/request-finish`, returns `{kind:'retry'}`
+     after rotation, and queues a hidden synthetic `continue` user message with
+     source `zen-recovery` when `autoContinue` is enabled and rotation does not
+     succeed. `shouldHandleLimit` filters provider, mode, and host in the service
+     hook; `RequestFinishPayload` carries no probe/purpose field.
 4. Settings/Web UI/CLI surface design needs M2 results.
+   - Resolved: slash commands cover status, mode, route, probe, rotation, burn,
+     history, usage reset, and diagnostics. `dsh-zen-client` provides the
+     native settings section id `dsh-zen` bound to config namespace
+     `zen-egress`; `/larp` opens it through `command/executed` and
+     `settingsNavigation`.
