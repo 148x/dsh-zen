@@ -258,7 +258,8 @@ export class WarpManager {
       }
       if (!sawMarker && child.logText().includes(MASQUE_LISTENER_MARKER)) sawMarker = true
       if (sawMarker) {
-        const probe = await probeWarpTrace(httpUrl, Math.min(8_000, Math.max(500, deadlineMs - (Date.now() - started))))
+        // Slow QUIC handshakes on throttled UDP links need more than 8s per probe.
+        const probe = await probeWarpTrace(httpUrl, Math.min(25_000, Math.max(500, deadlineMs - (Date.now() - started))))
         if (probe.ok) return { ok: true, ip: probe.ip }
       }
       await sleep(300)
