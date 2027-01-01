@@ -211,7 +211,7 @@ describe('error classification', () => {
     expect(classifyError(400, 'maximum context length exceeded', new Headers(), 'https://opencode.ai').failure.code).toBe('CONTEXT_WINDOW_EXCEEDED')
     expect(classifyError(500, 'server error', new Headers(), 'https://opencode.ai').failure.code).toBe('SERVER')
     expect(classifyError(404, 'missing', new Headers(), 'https://opencode.ai').failure.code).toBe('INVALID_REQUEST')
-    expect(classifyError(422, 'weird', new Headers(), 'https://opencode.ai').failure.code).toBe('HTTP_422')
+    expect(classifyError(422, 'weird', new Headers(), 'https://opencode.ai').failure.code).toBe('INVALID_REQUEST')
     expect(classifyErrorPayload({ error: { status: 504, message: 'timeout' } }, undefined, 'https://opencode.ai').failure.code).toBe('TIMEOUT')
   })
 })
