@@ -25,6 +25,8 @@ export interface RecoveryWaveOptions {
   readonly maxParentDepth?: number
   readonly now?: () => number
   readonly sleep?: (ms: number) => Promise<void>
+  /** Optional pre-rotation hook run once per admitted wave before rotation or continue handling. */
+  readonly beforeWave?: (participant: RecoveryParticipant) => Promise<void> | void
 }
 
 export interface RecoveryWaveResult {
@@ -89,6 +91,7 @@ export class RecoveryWaveEngine {
   private readonly maxParentDepth: number
   private readonly now: () => number
   private readonly sleep: (ms: number) => Promise<void>
+  private readonly beforeWave: ((participant: RecoveryParticipant) => Promise<void> | void) | undefined
 
   constructor(options: RecoveryWaveOptions = {}) {
     this.cooldownMs = options.cooldownMs ?? AUTO_WAVE_COOLDOWN_MS
@@ -100,6 +103,7 @@ export class RecoveryWaveEngine {
     this.maxParentDepth = options.maxParentDepth ?? AUTO_PARENT_MAX_DEPTH
     this.now = options.now ?? Date.now
     this.sleep = options.sleep ?? defaultSleep
+    this.beforeWave = options.beforeWave
   }
 
   private skip(reason: string): RecoveryWaveResult {
@@ -152,6 +156,9 @@ export class RecoveryWaveEngine {
   }
 
   private async run(p: RecoveryParticipant): Promise<RecoveryWaveResult> {
+    if (this.beforeWave !== undefined) {
+      try { await this.beforeWave(p) } catch { /* pre-wave bookkeeping failures must not block recovery */ }
+    }
     const rotations: RotationOutcome[] = []
     if (!p.autoRotate) {
       return this.finish(p, rotations, false, 'rotate-disabled')

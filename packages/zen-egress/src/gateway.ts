@@ -244,6 +244,7 @@ export class EgressGateway {
           signal: abort.signal,
           timeoutMs: forwardTimeoutMs,
         })
+        clearTimeout(timer)
         res.writeHead(upstream.statusCode ?? 502, copyHeaders(upstream.headers))
         const status = upstream.statusCode
         this.streamIncoming(upstream, res, () => finishLog(status))
@@ -261,6 +262,7 @@ export class EgressGateway {
           signal: abort.signal,
           redirect: 'manual',
         })
+        clearTimeout(timer)
         const outHeaders: Record<string, string> = {}
         upstream.headers.forEach((value, name) => {
           const lower = name.toLowerCase()

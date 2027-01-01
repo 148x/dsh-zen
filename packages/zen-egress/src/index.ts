@@ -1,0 +1,13 @@
+/** dsh-zen-egress plugin entry. */
+export { default, EgressService } from './service.js'
+export { Config } from './config.js'
+export type { EgressConfig } from './config.js'
+export type { EgressReadiness, ReadinessItem, RoutePreview } from './readiness.js'
+export type { DiagnosticsInput } from './diagnostics.js'
+export type { WarpProtocol } from './warp.js'
+export * from './types.js'
+export { readinessFromSnapshot, previewEgressRoute } from './readiness.js'
+export { buildDiagnosticsJson, buildDiagnosticsReport } from './diagnostics.js'
+export { RecoveryWaveEngine } from './recovery.js'
+export { detectFreeUsageLimit } from './detect.js'
+export { EgressGateway } from './gateway.js'
