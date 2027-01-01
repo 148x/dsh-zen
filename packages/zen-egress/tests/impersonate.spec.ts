@@ -30,7 +30,7 @@ describe('impersonate header parsing', () => {
   })
 
   it('finds CRLF and LF-only header splits', () => {
-    expect(findHeaderSplit(Buffer.from('HTTP/2 200\r\na: b\r\n\r\nBODY'))?.bodyStart).toBe(21)
+    expect(findHeaderSplit(Buffer.from('HTTP/2 200\r\na: b\r\n\r\nBODY'))?.bodyStart).toBe(20)
     expect(findHeaderSplit(Buffer.from('HTTP/2 200\na: b\n\nBODY'))?.bodyStart).toBe(17)
     expect(findHeaderSplit(Buffer.from('HTTP/2 200\r\na: b\r\n'))).toBeUndefined()
   })
