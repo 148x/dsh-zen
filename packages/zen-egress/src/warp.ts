@@ -174,6 +174,7 @@ export class WarpManager {
   }
 
   get tunnel(): WarpTunnel | undefined { return this.current }
+  registrationBackoffRemaining(now = Date.now()): number { return this.readBackoff(now) }
   private log(line: string): void { this.options.log?.(line) }
 
   private async ensureAsset(id: 'usque' | 'wireproxy' | 'wgcf'): Promise<{ ok: true; path: string } | Failure> {

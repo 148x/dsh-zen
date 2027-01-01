@@ -149,16 +149,13 @@ export class EgressGateway {
       jsonError(res, 401, 'UNAUTHORIZED', 'Missing or invalid gateway token.')
       return
     }
-    if (req.method !== 'POST') {
-      req.resume()
-      jsonError(res, 405, 'METHOD_NOT_ALLOWED', 'Use POST /forward.')
-      return
-    }
     if ((req.url ?? '') !== '/forward') {
       req.resume()
       jsonError(res, 404, 'NOT_FOUND', 'Unknown gateway route.')
       return
     }
+    const method = (req.method ?? 'GET').toUpperCase()
+    const bodyAllowed = method !== 'GET' && method !== 'HEAD'
     const target = req.headers['x-zen-target']
     if (typeof target !== 'string' || target.length === 0) {
       req.resume()
@@ -203,9 +200,10 @@ export class EgressGateway {
       return
     }
 
-    let body: Buffer
+    let body = Buffer.alloc(0)
     try {
-      body = await readRequestBody(req, this.options.maxBodyBytes ?? 32 * 1024 * 1024)
+      if (bodyAllowed) body = await readRequestBody(req, this.options.maxBodyBytes ?? 32 * 1024 * 1024)
+      else req.resume()
     } catch (error) {
       jsonError(res, 413, 'BODY_TOO_LARGE', error instanceof Error ? error.message : String(error))
       return
@@ -219,7 +217,7 @@ export class EgressGateway {
       if (value !== undefined) upstreamHeaders[lower] = Array.isArray(value) ? value.join(', ') : value
     }
     upstreamHeaders['accept-encoding'] = 'identity'
-    upstreamHeaders['content-length'] = String(body.length)
+    if (bodyAllowed && body.length > 0) upstreamHeaders['content-length'] = String(body.length)
 
     const abort = new AbortController()
     let finished = false
@@ -240,9 +238,9 @@ export class EgressGateway {
     try {
       if (route.proxyUrl) {
         const upstream = await proxyHttpRequest(route.proxyUrl, target, {
-          method: 'POST',
+          method,
           headers: upstreamHeaders,
-          body,
+          ...(bodyAllowed && body.length > 0 ? { body } : {}),
           signal: abort.signal,
           timeoutMs: forwardTimeoutMs,
         })
@@ -257,9 +255,9 @@ export class EgressGateway {
           headers.set(name, value)
         }
         const upstream = await fetcher(target, {
-          method: 'POST',
+          method,
           headers,
-          body: new Uint8Array(body),
+          ...(bodyAllowed && body.length > 0 ? { body: new Uint8Array(body) } : {}),
           signal: abort.signal,
           redirect: 'manual',
         })

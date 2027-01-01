@@ -213,6 +213,15 @@ export class EgressHistoryStore {
       await writeStore(this.file, { rotations: [], burned: [], usage: [] })
     })
   }
+
+  /** Clear only usage counters while preserving rotation history and burned identities. */
+  async resetUsage(now = Date.now()): Promise<void> {
+    await withFileLock(this.file, async () => {
+      const store = await readStore(this.file, now)
+      store.usage = []
+      await writeStore(this.file, store)
+    })
+  }
 }
 
 export type RotationReservation =

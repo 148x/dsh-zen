@@ -113,13 +113,6 @@ export async function probeDirectTrace(timeoutMs = 8_000): Promise<DirectRouteTr
   }
 }
 
-export abstract class WrongRouteError extends Error {
-  abstract readonly kind: 'warp-app' | 'same-exit'
-  abstract readonly expectedIp: string
-  abstract readonly observedIp: string | undefined
-  abstract readonly warp: string | undefined
-}
-
 export interface WrongRouteProblem {
   readonly kind: 'warp-app' | 'same-exit'
   readonly expectedIp: string

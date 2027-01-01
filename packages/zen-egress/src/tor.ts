@@ -1,5 +1,5 @@
 /** App-owned Tor tunnel: config, bridges, pluggable transports, supervised daemon, rotation, HTTP bridge. */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import net from 'node:net'
 import { dirname, join } from 'node:path'
@@ -25,7 +25,7 @@ export function torTransportAssetID(transport: string): TorTransportAssetID | un
 }
 
 function isFile(path: string): boolean {
-  try { return existsSync(path) && require('node:fs').statSync(path).isFile() } catch { return false }
+  try { return existsSync(path) && statSync(path).isFile() } catch { return false }
 }
 
 function findOnPath(names: readonly string[]): string | undefined {
