@@ -160,7 +160,7 @@ interface HeaderSplit {
  * this the gateway hands the real response headers downstream as body bytes,
  * which parses as an empty SSE stream.
  */
-function isPreambleBlock(
+export function isPreambleBlock(
   parsed: { statusCode: number; headers: http.IncomingHttpHeaders },
   blockText: string,
 ): boolean {
@@ -170,7 +170,8 @@ function isPreambleBlock(
   return false
 }
 
-function findHeaderSplit(buffer: Buffer): HeaderSplit | undefined {
+/** Pure header-block helpers, exported for tests and diagnostics. */
+export function findHeaderSplit(buffer: Buffer): HeaderSplit | undefined {
   const crlf = buffer.indexOf('\r\n\r\n')
   const lf = buffer.indexOf('\n\n')
   if (crlf === -1 && lf === -1) return undefined
@@ -179,7 +180,7 @@ function findHeaderSplit(buffer: Buffer): HeaderSplit | undefined {
   return { bodyStart: Math.min(crlf + 4, lf + 2) }
 }
 
-function parseHeaderBlock(text: string): { statusCode: number; headers: http.IncomingHttpHeaders } | undefined {
+export function parseHeaderBlock(text: string): { statusCode: number; headers: http.IncomingHttpHeaders } | undefined {
   const lines = text.split(/\r?\n/)
   let status = -1
   const headers: Record<string, string> = {}
