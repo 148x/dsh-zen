@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import net from 'node:net'
+import type { Duplex } from 'node:stream'
 import { dirname, join } from 'node:path'
 import { ensureDependency, findDependency } from './deps.js'
 import { torChildEnv } from './env.js'
@@ -138,7 +139,7 @@ export function nextTorCircuitUser(): string {
 export class TorHttpBridge {
   private server: Server | undefined
   private circuitUser = currentTorCircuitUser()
-  private readonly streams = new Set<net.Socket>()
+  private readonly streams = new Set<Duplex>()
   port = 0
   url = ''
 
@@ -196,7 +197,7 @@ export class TorHttpBridge {
     })
   }
 
-  private async handleConnect(req: IncomingMessage, client: net.Socket, head: Buffer): Promise<void> {
+  private async handleConnect(req: IncomingMessage, client: Duplex, head: Buffer): Promise<void> {
     let host: string
     let port: number
     try {

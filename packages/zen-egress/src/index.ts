@@ -1,5 +1,5 @@
 /** dsh-zen-egress plugin entry. */
-export { default, EgressService } from './service.js'
+export { EgressService, EgressService as default } from './service.js'
 export { Config } from './config.js'
 export type { EgressConfig } from './config.js'
 export type { EgressReadiness, ReadinessItem, RoutePreview } from './readiness.js'

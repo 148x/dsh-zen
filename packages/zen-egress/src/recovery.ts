@@ -163,7 +163,7 @@ export class RecoveryWaveEngine {
     if (!p.autoRotate) {
       return this.finish(p, rotations, false, 'rotate-disabled')
     }
-    if (p.mode === 'direct') {
+    if ((p.mode as string) === 'direct') {
       return this.finish(p, rotations, false, 'no-tunnel')
     }
     const mode = p.mode

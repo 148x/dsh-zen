@@ -551,30 +551,34 @@ export class EgressService extends Service {
     if (gen !== this.generation || this.disposed) {
       return { ...outcome, status: 'cancelled' }
     }
-    const current = targetMode === 'warp' ? this.warpManager?.tunnel : this.torManager?.tunnel
+    const warpTunnel = targetMode === 'warp' ? this.warpManager?.tunnel : undefined
+    const torTunnel = targetMode === 'tor' ? this.torManager?.tunnel : undefined
+    const exitIp = warpTunnel?.exitIp ?? torTunnel?.exitIp
     const now = Date.now()
-    if (current) {
-      const endpoint = targetMode === 'warp'
-        ? {
-            httpUrl: current.httpUrl,
-            ...(current.socksUrl ? { socksUrl: current.socksUrl } : {}),
-            ...(current.healthPort !== undefined ? { healthPort: current.healthPort } : {}),
-            exitIp: current.exitIp,
-          }
-        : {
-            socksUrl: (current as { socksUrl: string }).socksUrl,
-            httpUrl: current.httpUrl,
-            ...(this.snapshot.tor?.httpPort !== undefined ? { httpPort: this.snapshot.tor.httpPort } : {}),
-            ...(this.snapshot.tor?.controlPort !== undefined ? { controlPort: this.snapshot.tor.controlPort } : {}),
-            exitIp: current.exitIp,
-          }
+    if (warpTunnel || torTunnel) {
       const rotatedOk = outcome.status === 'rotated' || outcome.status === 'unverified' || outcome.status === 'same_ip'
       this.patch({
         phase: 'ready', step: undefined, error: outcome.status === 'failed' ? outcome.error : undefined,
         retryable: outcome.status === 'failed' ? true : undefined,
-        ...(current.exitIp ? { exitIp: current.exitIp, verifiedAt: now } : {}),
+        ...(exitIp ? { exitIp, verifiedAt: now } : {}),
         ...(rotatedOk ? { rotatedAt: now } : {}),
-        ...(targetMode === 'warp' ? { warp: endpoint as EgressSnapshot['warp'] } : { tor: endpoint as EgressSnapshot['tor'] }),
+        ...(warpTunnel ? {
+          warp: {
+            httpUrl: warpTunnel.httpUrl,
+            ...(warpTunnel.socksUrl ? { socksUrl: warpTunnel.socksUrl } : {}),
+            ...(warpTunnel.healthPort !== undefined ? { healthPort: warpTunnel.healthPort } : {}),
+            exitIp: warpTunnel.exitIp,
+          },
+        } : {}),
+        ...(torTunnel ? {
+          tor: {
+            socksUrl: torTunnel.socksUrl,
+            httpUrl: torTunnel.httpUrl,
+            ...(this.snapshot.tor?.httpPort !== undefined ? { httpPort: this.snapshot.tor.httpPort } : {}),
+            ...(this.snapshot.tor?.controlPort !== undefined ? { controlPort: this.snapshot.tor.controlPort } : {}),
+            exitIp: torTunnel.exitIp,
+          },
+        } : {}),
       })
       if (rotatedOk) {
         this.identityEpoch += 1

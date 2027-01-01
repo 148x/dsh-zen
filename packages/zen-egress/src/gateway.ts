@@ -200,7 +200,7 @@ export class EgressGateway {
       return
     }
 
-    let body = Buffer.alloc(0)
+    let body: Buffer = Buffer.alloc(0)
     try {
       if (bodyAllowed) body = await readRequestBody(req, this.options.maxBodyBytes ?? 32 * 1024 * 1024)
       else req.resume()
@@ -280,8 +280,8 @@ export class EgressGateway {
         }
       }
     } catch (error) {
+      const aborted = abort.signal.aborted
       if (!res.headersSent) {
-        const aborted = abort.signal.aborted
         const message = error instanceof Error ? error.message : String(error)
         jsonError(res, aborted ? 504 : 502, aborted ? 'GATEWAY_TIMEOUT' : 'UPSTREAM_FAILED', message)
       } else {

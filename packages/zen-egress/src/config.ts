@@ -28,7 +28,7 @@ export interface EgressConfig {
   catalogRefreshMinutes: Volatile<number>
 }
 
-export const Config: z<EgressConfig> = z.object({
+export const Config = z.object({
   mode: z.union([z.const('direct'), z.const('warp'), z.const('tor')]).default('direct').volatile(),
   warpProtocol: z.union([z.const('masque'), z.const('wireguard')]).default('masque').volatile(),
   warpEndpoints: z.array(z.string()).default([]).volatile(),

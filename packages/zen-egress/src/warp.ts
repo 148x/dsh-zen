@@ -434,7 +434,7 @@ export class WarpManager {
     const profilePath = join(this.dir, 'wgcf-profile.conf')
     const cachedProfile = join(this.dir, 'wgcf-profile.last-good.conf')
     if (!existsSync(profilePath) && existsSync(cachedProfile)) writeFileSync(profilePath, readFileSync(cachedProfile))
-    let endpoint = this.pickEndpoint()
+    let endpoint: string | undefined = this.pickEndpoint()
     let generated = await this.generateWarpProfile(wgcf.path, account.accountPath, profilePath, endpoint)
     if (!generated.ok) {
       if (existsSync(cachedProfile)) {

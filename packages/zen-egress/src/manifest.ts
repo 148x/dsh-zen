@@ -135,7 +135,6 @@ export function resolveAsset(
       binary: `usque${suffix}`, archive: 'zip',
     } : undefined
   }
-  const suffix = os === 'windows' ? 'win32' : os === 'macos' ? 'macos' : 'linux-gnu'
   const impCpu = a === 'amd64' ? 'x86_64' : 'arm64'
   const slug = os === 'darwin' ? `${impCpu}-macos` : `${a === 'amd64' ? 'x86_64' : 'aarch64'}-${os === 'windows' ? 'win32' : 'linux-gnu'}`
   const sha256 = IMPERSONATE_SHA[slug]
