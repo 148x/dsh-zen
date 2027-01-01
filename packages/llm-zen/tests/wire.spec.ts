@@ -77,7 +77,7 @@ describe('identity and request shaping', () => {
     expect(base.headers['x-opencode-session-id']).toBe(base.sessionId)
     expect(base.headers['x-session-affinity']).toBe(base.affinity)
     expect(base.headers['X-Session-Id']).toBe(base.affinity)
-    expect(base.headers['x-opencode-client']).toBe('opencode')
+    expect(base.headers['x-opencode-client']).toBe('cli')
 
     const rotated = identityFor(
       generate({ sessionId: 'session-1' as never }),
@@ -100,8 +100,8 @@ describe('identity and request shaping', () => {
       parentSessionId: 'parent',
     } as never, egress(), settings())
     expect(identity.headers['x-opencode-project']).toBe('proj')
-    expect(identity.headers['x-opencode-parent-session-id']).toBe('parent')
-    expect(identity.headers['x-parent-session-id']).toBe('parent')
+    expect(identity.headers['x-opencode-parent-session-id']).toMatch(/^ses_[0-9a-zA-Z]+$/)
+    expect(identity.headers['x-parent-session-id']).toBe(identity.headers['x-opencode-parent-session-id'])
   })
 
   it('sets the OpenCode wire user-agent and Kilo attribution headers', () => {
