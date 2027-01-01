@@ -110,7 +110,7 @@ export async function openProxySocket(
   targetHost: string,
   targetPort: number,
   tlsForHttps: boolean,
-  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal; sessionTag?: string } = {},
 ): Promise<net.Socket | tls.TLSSocket> {
   const proxy = parseProxyUrl(proxyUrl)
   const timeoutMs = options.timeoutMs ?? 15_000
