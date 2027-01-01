@@ -158,7 +158,8 @@ export function resolveAsset(
     }
   }
   // The release zip nests the binary under bun-<os>-<arch>/; release asset
-  // names use Bun's own arch slugs (x64 / aarch64), not Node's.
+  // names use Bun's own arch slugs (x64 / aarch64), not Node's. Extraction
+  // matches by basename and flattens, so the installed path is just bun.
   if (id === 'bun') {
     const sha256 = BUN_SHA[key]
     if (!sha256 || sha256.startsWith('PLACEHOLDER')) return undefined
@@ -166,7 +167,7 @@ export function resolveAsset(
     return {
       id, name: 'bun', version: BUN_VERSION, platform: p, arch: cpu,
       url: `${RELEASES.bun}/bun-${os}-${bunArch}.zip`, sha256,
-      binary: `bun-${os}-${bunArch}/${platform === 'win32' ? 'bun.exe' : 'bun'}`, archive: 'zip',
+      binary: platform === 'win32' ? 'bun.exe' : 'bun', archive: 'zip',
     }
   }
   return undefined
