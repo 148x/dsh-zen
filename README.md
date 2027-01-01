@@ -258,12 +258,14 @@ to another WARP protocol. Plain HTTP destinations under WARP fail closed.
   synthetic `continue` message. `BudgetLimit` and `GoUsageLimitError` are
   treated as account-scoped and ignored. Recovery waves are capped at 5
   attempts per wave by default, run one at a time, and share the persisted
-  rolling-hour rotation cap of 30 per hour. `autoReset: true`, `autoRotate:
-  true`, and `autoContinue: true` are the current schema defaults; recovery
-  only runs in ready WARP or Tor modes, never in Direct. Set `autoReset:
-  false`, `autoRotate: false`, or `autoContinue: false` in the native settings
-  page or profile YAML to disable those parts. Manual and automatic rotations
-  share the same cap.
+  rolling-hour rotation cap of 30 per hour. In Direct mode, when
+  `autoReset: true` and `autoSwitch: true` (both default), a free-limit
+  response tries WARP then Tor, persists only the working mode, and retries
+  the request once; if both fail, it restores Direct and surfaces the limit.
+  In WARP or Tor mode, recovery rotates the active tunnel and applies
+  `autoRotate` and `autoContinue` (both default `true`). Set a flag to `false`
+  in the native settings page or profile YAML to disable that part. Manual
+  and automatic rotations share the same cap.
 
 - **Identity and fingerprint options:** `identityRotation` (default `false`)
   reseeds OpenCode-shaped session, affinity, and cache identifiers after
@@ -285,12 +287,15 @@ to another WARP protocol. Plain HTTP destinations under WARP fail closed.
   settings; `toolWaitMs` is exposed but not yet enforced.
 
 - **Status:** `/status`, `/route <url>`, `/probe <url>`, `/history`, and
-  `/diagnostics` report the active route, phase, step, exit IP, readiness
-  checklist, rotation history, burned IPs, per-IP usage, and redacted debug
-  data. Diagnostics redact proxy credentials, bearer tokens, API-key-shaped
-  strings, and token fields. They do not include prompts, request bodies, or
-  API keys by default. The native settings page edits all 21 flat
-  `zen-egress` fields live through DSH's config form model.
+  `/diagnostics` report the active route, phase, step, active technique, exit
+  IP, auto-switch state, readiness checklist, rotation history, burned IPs,
+  per-IP usage, and redacted debug data. Diagnostics redact proxy credentials,
+  bearer tokens, API-key-shaped strings, and token fields. They do not include
+  prompts, request bodies, or API keys by default. The native settings page
+  edits all 22 flat `zen-egress` fields live through DSH's config form model
+  and shows a live status panel backed by owner-authenticated
+  `GET /api/zen/status` and `POST /api/zen/action` routes. Status payloads
+  omit WARP/Tor proxy endpoints and credentials.
 
 - **Managed request identity:** managed requests deliberately send
   OpenCode-shaped wire headers instead of DSH's generic attribution headers:
@@ -311,10 +316,11 @@ to another WARP protocol. Plain HTTP destinations under WARP fail closed.
   `llm-zen` wire/catalog layer. There are no automated real DSH composition
   integration tests.
 - **Manual DSH smoke check:** DSH `0.4.1-alpha.1` with the `zen` profile
-  loaded one CI artifact and composed `zen-egress`, `llm-zen`, and
-  `zen-client`. The native settings section rendered all 21 fields, `/larp`
+  loaded a CI artifact and composed `zen-egress`, `llm-zen`, and
+  `zen-client`. The native settings section rendered all 22 fields, `/larp`
   opened that section, and the model selector listed `OpenCode Zen Free` and
-  `Kilo Free`. No live provider completion or live WARP/Tor tunnel is recorded.
+  `Kilo Free`. Live provider completion and live WARP/Tor exits are recorded
+  separately when verified in a deployment; CI does not perform them.
 - **Tor verification fallback:** Tor readiness checks `check.torproject.org`
   first but falls back to a Cloudflare trace IP if that check fails. The
   fallback confirms an exit IP, not `IsTor: true`.
@@ -342,8 +348,12 @@ Useful commands:
 | Command | What it does |
 | --- | --- |
 | `/larp` | Open the native **dsh-zen** settings section in DSH |
-| `/mode <direct\|warp\|tor>` | Switch the managed-provider egress mode |
-| `/status` | Show mode, phase, exit IP, and readiness checklist |
+| `/mode <direct\|warp\|tor>` | Switch the managed-provider egress mode and persist the working mode |
+| `/direct` | Switch to Direct mode |
+| `/warp` | Switch to WARP mode |
+| `/tor` | Switch to Tor mode |
+| `/autoswitch [on\|off]` | Show or set Direct free-limit auto-switch to WARP/Tor |
+| `/status` | Show mode, phase, active technique, exit IP, auto-switch, and readiness checklist |
 | `/route <url>` | Preview the selected route for a URL without sending a request |
 | `/probe <url>` | Probe an HTTP(S) URL through the active route |
 | `/rotateip` (alias `/rotate`) | Rotate the active WARP or Tor exit and verify the IP change |
@@ -356,7 +366,10 @@ Useful commands:
 `command/executed` to open the `dsh-zen` settings section through
 `settingsNavigation`. The settings client registers its browser module through
 `dsh.client` and exposes switches, segmented controls, and staged text, numeric,
-and list fields for all 21 configuration fields.
+and list fields for all 22 configuration fields. Its live status panel polls
+`/api/zen/status` every 2 seconds, shows mode, phase, active technique, exit
+IP, readiness, fixes, and errors, and sends whitelisted actions to
+`/api/zen/action`.
 
 ### Configuration fields
 
@@ -372,6 +385,7 @@ The host settings namespace is the row id `zen-egress`. All fields are
 | `warpUpstreamProxy` | `""` | Optional HTTP(S) proxy used only during WARP registration |
 | `torBridges` | `[]` | Optional Tor bridge lines (`obfs4`, `snowflake`, `meek_lite`, `webtunnel`, `conjure`) |
 | `autoReset` | `true` | Reset local usage counters as part of a recovery wave |
+| `autoSwitch` | `true` | On an OpenCode free limit in Direct mode, try WARP then Tor and persist the working mode |
 | `autoRotate` | `true` | Rotate the active WARP/Tor exit during recovery |
 | `autoContinue` | `true` | Queue a hidden synthetic `continue` when rotation does not succeed |
 | `maxRotationsPerHour` | `30` | Shared rolling-hour cap for manual and automatic rotations (1–1000) |
@@ -402,13 +416,13 @@ and tunnel state also live under this data directory.
 | :-: | --- | --- |
 | 🔑 | **Keyless free providers** | OpenCode Zen Free and Kilo Free register as normal DSH LLM providers on `ctx.llm`; no API key is required. Not claimed as unlimited. |
 | 🧩 | **Native DSH integration** | A real DSH bundle with `cordis.patch.yml`, native config schema, slash commands, and recovery hooks. Existing DSH providers, tools, MCP, plugins, and profiles stay intact. |
-| ⚙️ | **Native settings page** | The `dsh-zen` settings section edits all 21 fields with switches, segmented controls, and staged form fields. `/larp` opens it through DSH navigation. |
+| ⚙️ | **Native settings page** | The `dsh-zen` settings section edits all 22 fields with switches, segmented controls, and staged form fields. `/larp` opens it through DSH navigation. A live status panel polls `/api/zen/status` every 2 seconds and offers mode, rotate, probe, retry, auto-switch, and reset actions through `/api/zen/action`. |
 | 🌐 | **App-scoped routes** | Direct, WARP, and Tor managed-traffic routing without changing system network settings or other apps' connections. WARP excludes loopback/private LAN and ignores ambient `NO_PROXY`; Tor covers only `opencode.ai` and `*.opencode.ai`. |
 | 🔒 | **Fail-closed gateway** | Loopback-only gateway on an ephemeral port with a random per-start bearer token. Selected tunnel failures return a typed error or HTTP 503 instead of falling back to direct. |
-| 🔄 | **Bounded recovery** | Free-limit detection, exit burning, rotation with IP-change verification, capped waves, optional synthetic continuation, and per-request dedupe. Automatic recovery runs only in ready WARP/Tor modes. |
+| 🔄 | **Bounded recovery** | Free-limit detection, exit burning, rotation with IP-change verification, capped waves, optional synthetic continuation, and per-request dedupe. Direct mode can auto-switch to WARP then Tor (`autoSwitch`) and retry once; WARP/Tor recovery rotates the active tunnel. |
 | 📊 | **Persistent state** | Rotation history, burned IPv4/IPv6 identities, per-IP usage, rolling-hour rotation cap, and last-good WARP profiles survive restarts. |
 | 🧅 | **Pinned tunnel helpers** | On-demand `usque`, `wireproxy`, `wgcf`, Tor Expert Bundle, pluggable transports, and bridge support with SHA-256 verification, lock-protected installs, mirrors, and binary overrides. |
-| 🩺 | **Diagnostics** | Redacted diagnostics, route preview, active-route probe, wrong-route detection, 15-second health watchdog, readiness checklist, and slash commands. |
+| 🩺 | **Diagnostics and live status** | Live 2-second status panel with mode, technique, exit IP, readiness, and quick actions; redacted diagnostics, route preview, active-route probe, wrong-route detection, health watchdog, readiness checklist, and slash commands. |
 | 🪟 | **Native DSH client module** | Browser plugin registers locale dictionaries and its settings section through the standard DSH client module loader. |
 
 ## 🔨 Build from source

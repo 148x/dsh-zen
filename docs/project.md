@@ -16,8 +16,9 @@ License: MIT
 - `packages/zen-client` provides the native settings section id `dsh-zen`
   bound to the config namespace `zen-egress`; `/larp` opens that native
   settings page through `command/executed` and `settingsNavigation`. It exposes
-  all 21 config fields with switches, segmented controls, and staged form
-  fields.
+  all 22 config fields with switches, segmented controls, and staged form
+  fields, plus a live status panel that polls `/api/zen/status` every 2
+  seconds and posts whitelisted actions to `/api/zen/action`.
 - Implemented configuration is the flat schema in
   `packages/zen-egress/src/config.ts`; the nested YAML sketch in section 3.5 is
   the original proposal and is not the current schema.
@@ -29,11 +30,13 @@ License: MIT
   streaming, and catalog behavior. There are no recorded live WARP/Tor network
   checks or automated real DSH composition integration tests.
 - Manual DSH smoke check: DSH `0.4.1-alpha.1` with the `zen` profile loaded
-  the CI `dsh-zen-packages` artifact, composed `zen-egress`, `llm-zen`, and
-  `zen-client`, rendered the native `dsh-zen` settings section with all 21
+  a CI `dsh-zen-packages` artifact, composed `zen-egress`, `llm-zen`, and
+  `zen-client`, rendered the native `dsh-zen` settings section with all 22
   fields, opened it from `/larp`, and listed `OpenCode Zen Free` and
-  `Kilo Free` in the model selector. No live provider completion or live
-  WARP/Tor tunnel was tested.
+  `Kilo Free` in the model selector. The current artifact also exposes the
+  live status panel and slash commands `/direct`, `/warp`, `/tor`,
+  `/autoswitch`, and `/rotate`; live deployment checks are recorded in
+  `README.md` when performed.
 - Documented gaps: `curl-impersonate` is pinned but not invoked by the current
   provider transport; `toolWaitMs` is exposed but not enforced; image inputs are
   not supported; the `shouldHandleLimit` provider/mode/host filter is wired into
@@ -44,8 +47,8 @@ License: MIT
 - Verification status: GitHub Actions verifies the workspace typecheck, build,
   tests, and package pack/upload on pushes to `main`; install uses the
   downloaded `dsh-zen-packages` artifact with profile `pnpm.overrides` for the
-  unpublished dependencies. Live provider network behavior and WARP/Tor exits
-  remain unverified.
+  unpublished dependencies. CI does not perform live provider or WARP/Tor
+  network tests; deployment verification is manual.
 
 ## 1. Goal
 
@@ -200,7 +203,9 @@ Routing invariants:
 - **Limit handling**: trigger only on responses from `opencode.ai` or
   `*.opencode.ai` with HTTP 429 or 403 and a free-limit body such as
   `FreeUsageLimitError`. Ignore unrelated quota errors such as `BudgetLimit`
-  and `GoUsageLimitError`, probe sessions, and Direct mode.
+  and `GoUsageLimitError` and probe sessions. In Direct mode, when `autoReset`
+  and `autoSwitch` are enabled, try WARP then Tor, persist only the working
+  mode, and retry once; restore Direct if both fail.
 - **Recovery wave**: reset local usage counters/state; burn current identity;
   rotate if enabled and tunnel is live/proven; bounded attempts (default 5,
   1 second apart); verify new exit; stop on clear success; recover the
@@ -380,8 +385,8 @@ dsh-zen:
 
 The YAML above is the original nested proposal. The implemented schema in
 `packages/zen-egress/src/config.ts` is flat: `mode`, `warpProtocol`,
-`warpEndpoints`, `warpUpstreamProxy`, `torBridges`, `autoReset`, `autoRotate`,
-`autoContinue`, `maxRotationsPerHour`, `maxAttemptsPerWave`, `retryDelayMs`,
+`warpEndpoints`, `warpUpstreamProxy`, `torBridges`, `autoReset`, `autoSwitch`,
+`autoRotate`, `autoContinue`, `maxRotationsPerHour`, `maxAttemptsPerWave`, `retryDelayMs`,
 `identityRotation`, `fingerprintRotation`, `streamFirstByteMs`, `streamIdleMs`,
 `toolWaitMs`, `opencodeZenEnabled`, `kiloFreeEnabled`, `opencodeZenBaseUrl`,
 `kiloFreeBaseUrl`, and `catalogRefreshMinutes`.
@@ -529,7 +534,9 @@ third-party notices; implementation lands in the DSH working clone.
   - Readiness, probe, status, route, and diagnostics slash commands exist.
     Native settings live in `dsh-zen-client` (section id `dsh-zen`, config
     namespace `zen-egress`); `/larp` opens it via `command/executed` and
-    `settingsNavigation`.
+    `settingsNavigation`. The settings section includes a live status panel
+    backed by `/api/zen/status` and `/api/zen/action`, plus mode, rotate,
+    probe, retry, auto-switch, and usage-reset actions.
 
 ### Phase 3: WARP and Tor tunnels
 
@@ -568,12 +575,13 @@ third-party notices; implementation lands in the DSH working clone.
 
 - [x] Add DSH settings UI/CLI for mode, route preview, readiness, probe,
       rotate, stop/start, history, burned IPs, usage, and log.
-  - Slash commands cover mode, status, route preview, probe, rotate, usage
-    reset, burn, history, and diagnostics. Native settings live in
-    `dsh-zen-client` under section id `dsh-zen`; `/larp` opens it via
-    `command/executed` and `settingsNavigation`. Manually verified in DSH
-    `0.4.1-alpha.1`; settings save and live tunnel commands are not covered by
-    automated DSH tests.
+  - Slash commands cover mode, `/direct`, `/warp`, `/tor`, `/autoswitch`,
+    status, route preview, probe, rotate, usage reset, burn, history, and
+    diagnostics. Native settings live in `dsh-zen-client` under section id
+    `dsh-zen`; `/larp` opens it via `command/executed` and
+    `settingsNavigation`. The section shows live status and quick actions.
+    Manually verified in DSH `0.4.1-alpha.1`; settings save and live tunnel
+    commands are not covered by automated DSH tests.
 - [x] Add safe diagnostics and error messages; redact secrets/content.
 - [ ] Add timeouts and provider timeout mapping.
   - Stream first-byte/idle timeouts are implemented; `toolWaitMs` is not

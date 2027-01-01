@@ -8,7 +8,7 @@ import { ensureDependency, findDependency } from './deps.js'
 import { torChildEnv } from './env.js'
 import { resolveAsset, type PinnedAssetID, type TorTransportAssetID } from './manifest.js'
 import { spawnSupervised, stopSupervisedPid, tailLogLines, type ManagedChild } from './supervisor.js'
-import { openSocks5Socket, proxyHttpRequest } from './transport.js'
+import { openSocks5Socket } from './transport.js'
 import { pickFreePort, runProcess, sleep } from './util.js'
 import { probeTorExit } from './verify.js'
 import type { Installing, RotationOutcome, TorEndpoint } from './types.js'
@@ -48,7 +48,14 @@ export function findTorBinary(root: string): string | undefined {
   if (override && isFile(override)) return override
   const managed = findDependency('tor', root)
   if (managed) return managed
-  return findOnPath([process.platform === 'win32' ? 'tor.exe' : 'tor'])
+  const onPath = findOnPath([process.platform === 'win32' ? 'tor.exe' : 'tor'])
+  if (onPath) return onPath
+  if (process.platform !== 'win32') {
+    for (const candidate of ['/usr/sbin/tor', '/usr/bin/tor', '/usr/local/sbin/tor', '/usr/local/bin/tor']) {
+      if (isFile(candidate)) return candidate
+    }
+  }
+  return undefined
 }
 
 export function findTorTransportBinary(transport: string, root: string): string | undefined {
@@ -258,7 +265,6 @@ export class TorHttpBridge {
         method: req.method,
         path: `${target.pathname}${target.search}`,
         headers: { ...headers, host: target.host, connection: 'close' },
-        agent: false,
         createConnection: () => socket,
       }, upstreamRes => {
         res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers)
@@ -482,69 +488,73 @@ export class TorManager {
       return { ok: false, step: 'bootstrap', error: `Tor bootstrap timed out after ${Math.round(readyTimeoutMs / 1000)}s${tail.length ? `: ${tail[tail.length - 1]}` : ''}`, logTail: tail }
     }
 
+    // One bridge handles every proof attempt and becomes the runtime bridge,
+    // so a successful proof never depends on binding a second loopback port.
+    let bridge: TorHttpBridge | undefined
     let proof: { ok: true; ip: string } | { ok: false; error: string } = { ok: false, error: 'Tor proof timed out' }
-    const proofDeadline = Date.now() + Math.min(60_000, Math.max(15_000, readyTimeoutMs))
-    while (Date.now() < proofDeadline) {
-      if (!child.isAlive()) {
-        const tail = tailLogLines(logPath, 5)
-        await child.stop()
-        this.child = undefined
-        return { ok: false, step: 'start', error: `Tor exited during proof${tail.length ? `: ${tail[tail.length - 1]}` : ''}`, logTail: tail }
-      }
-      try {
-        const socket = await openSocks5Socket({
-          socksHost: '127.0.0.1', socksPort, targetHost: 'check.torproject.org', targetPort: 443,
-          username: currentTorCircuitUser(), password: 'x', timeoutMs: Math.min(8_000, Math.max(500, proofDeadline - Date.now())),
-        })
-        socket.destroy()
-        const bridge = new TorHttpBridge(socksPort)
-        await bridge.start()
-        const result = await probeTorExit(bridge.url, Math.min(10_000, Math.max(500, proofDeadline - Date.now())))
-        if (result.ok) {
-          proof = result
-          await bridge.close()
-          break
-        }
-        await bridge.close()
-        proof = result
-      } catch (error) {
-        proof = { ok: false, error: error instanceof Error ? error.message : String(error) }
-      }
-      await sleep(400)
-    }
-    if (!proof.ok) {
-      const tail = tailLogLines(logPath, 5)
-      await child.stop()
-      this.child = undefined
-      return { ok: false, step: 'proof', error: `Tor proof failed: ${proof.error}`, logTail: tail }
-    }
-    if (this.options.wrongRouteCheck) {
-      try { await this.options.wrongRouteCheck(proof.ip) } catch (error) {
-        await child.stop()
-        this.child = undefined
-        return { ok: false, step: 'wrong-route', error: error instanceof Error ? error.message : String(error) }
-      }
-    }
-
-    const bridge = new TorHttpBridge(socksPort)
     try {
-      await bridge.start()
-    } catch (error) {
-      await child.stop()
-      this.child = undefined
-      return { ok: false, step: 'bridge', error: `Tor HTTP bridge failed: ${error instanceof Error ? error.message : String(error)}` }
+      bridge = new TorHttpBridge(socksPort)
+      try {
+        await bridge.start()
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.log(`[tor] proof bridge failed: ${message}`)
+        await child.stop()
+        this.child = undefined
+        return { ok: false, step: 'bridge', error: `Tor HTTP bridge failed: ${message}` }
+      }
+      const proofDeadline = Date.now() + Math.min(60_000, Math.max(15_000, readyTimeoutMs))
+      while (Date.now() < proofDeadline) {
+        if (!child.isAlive()) {
+          const tail = tailLogLines(logPath, 5)
+          await child.stop()
+          this.child = undefined
+          return { ok: false, step: 'start', error: `Tor exited during proof${tail.length ? `: ${tail[tail.length - 1]}` : ''}`, logTail: tail }
+        }
+        try {
+          const result = await probeTorExit(bridge.url, Math.min(10_000, Math.max(500, proofDeadline - Date.now())))
+          if (result.ok) {
+            proof = result
+            break
+          }
+          proof = result
+          this.log(`[tor] proof attempt failed: ${result.error}`)
+        } catch (error) {
+          proof = { ok: false, error: error instanceof Error ? error.message : String(error) }
+          this.log(`[tor] proof attempt failed: ${proof.error}`)
+        }
+        await sleep(400)
+      }
+      if (!proof.ok) {
+        const tail = tailLogLines(logPath, 5)
+        this.log(`[tor] proof failed: ${proof.error}`)
+        await child.stop()
+        this.child = undefined
+        return { ok: false, step: 'proof', error: `Tor proof failed: ${proof.error}`, logTail: tail }
+      }
+      if (this.options.wrongRouteCheck) {
+        try { await this.options.wrongRouteCheck(proof.ip) } catch (error) {
+          await child.stop()
+          this.child = undefined
+          return { ok: false, step: 'wrong-route', error: error instanceof Error ? error.message : String(error) }
+        }
+      }
+
+      this.bridge = bridge
+      bridge = undefined
+      const tunnel: TorTunnel = {
+        dir: this.dir, torrcPath, pidFile, logPath,
+        cookiePath: join(this.dir, 'tordata', 'control_auth_cookie'),
+        socksPort, controlPort, httpPort: this.bridge.port,
+        socksUrl: `socks5://127.0.0.1:${socksPort}`, httpUrl: this.bridge.url,
+        exitIp: proof.ip,
+      }
+      this.current = tunnel
+      this.log(`[tor] ready ip=${proof.ip} bridge=${tunnel.httpUrl}`)
+      return { ok: true, tunnel }
+    } finally {
+      if (bridge) await bridge.close().catch(() => { /* best-effort cleanup */ })
     }
-    this.bridge = bridge
-    const tunnel: TorTunnel = {
-      dir: this.dir, torrcPath, pidFile, logPath,
-      cookiePath: join(this.dir, 'tordata', 'control_auth_cookie'),
-      socksPort, controlPort, httpPort: bridge.port,
-      socksUrl: `socks5://127.0.0.1:${socksPort}`, httpUrl: bridge.url,
-      exitIp: proof.ip,
-    }
-    this.current = tunnel
-    this.log(`[tor] ready ip=${proof.ip} bridge=${bridge.url}`)
-    return { ok: true, tunnel }
   }
 
   async stop(): Promise<void> {
@@ -613,8 +623,8 @@ export class TorManager {
     const v4 = excluded.filter(ip => /^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip))
     const commands = [
       `AUTHENTICATE ${cookie}`,
-      'SETCONF ExitNodes StrictNodes',
-      v4.length > 0 ? `SETCONF ExcludeExitNodes=${v4.join(',')}` : 'SETCONF ExcludeExitNodes',
+      v4.length > 0 ? `SETCONF ExcludeExitNodes=${v4.join(',')}` : 'RESETCONF ExcludeExitNodes',
+      'SIGNAL NEWNYM',
       'QUIT',
     ]
     let response: string
@@ -623,10 +633,17 @@ export class TorManager {
       steps.push(`setconf=${message}`)
       return { status: 'failed', ipBefore: options.ipBefore, ipAfter: null, steps, step: 'setconf', error: message }
     }
-    const okLines = response.split(/\r?\n/).filter(line => line.startsWith('250 OK')).length
-    if (okLines < 3) {
+    const lines = response.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    const closingIndex = lines.findIndex(line => /^250 closing connection\b/i.test(line))
+    const beforeClose = closingIndex >= 0 ? lines.slice(0, closingIndex) : lines
+    const okLines = beforeClose.filter(line => line.startsWith('250 OK')).length
+    const rejected = beforeClose.filter(line => /^[45]\d\d /.test(line))
+    if (okLines < 3 || rejected.length > 0 || closingIndex < 0) {
       steps.push('setconf=refused')
-      return { status: 'failed', ipBefore: options.ipBefore, ipAfter: null, steps, step: 'setconf', error: 'Tor refused the new circuit request.' }
+      return {
+        status: 'failed', ipBefore: options.ipBefore, ipAfter: null, steps, step: 'setconf',
+        error: `Tor refused the new circuit request (${rejected[0] ?? (closingIndex < 0 ? 'missing closing connection' : `${okLines}/3 OK`)}).`,
+      }
     }
     steps.push(`setconf=ok excluded=${v4.length}`)
     const circuit = nextTorCircuitUser()
@@ -648,6 +665,7 @@ export class TorManager {
       return { status: 'failed', ipBefore: options.ipBefore, ipAfter: null, steps, step: 'probe-after', error: lastError }
     }
     steps.push(`ip_after=${latest}`)
+    this.current = { ...tunnel, exitIp: latest }
     if (await options.isBurned(latest)) {
       return { status: 'failed', ipBefore: options.ipBefore, ipAfter: latest, steps, step: 'burned', error: `Rotated Tor exit ${latest} is already burned.` }
     }

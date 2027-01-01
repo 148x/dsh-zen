@@ -14,6 +14,7 @@
         warpUpstreamProxy: ''
         torBridges: []
         autoReset: true
+        autoSwitch: true
         autoRotate: true
         autoContinue: true
         maxRotationsPerHour: 30

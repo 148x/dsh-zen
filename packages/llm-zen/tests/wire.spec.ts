@@ -193,6 +193,10 @@ describe('error classification', () => {
   it('classifies OpenCode FreeUsageLimitError and ignores account quota siblings', () => {
     const limit = classifyError(429, '{"error":{"type":"FreeUsageLimitError","message":"free limit"}}', new Headers({ 'retry-after': '5' }), 'https://opencode.ai/zen/v1/chat/completions')
     expect(limit.failure).toMatchObject({ code: 'FREE_USAGE_LIMIT', status: 429, providerRetryAfterMs: 5_000 })
+    expect(limit.failure.message).toContain('not unlimited')
+    expect(limit.failure.message).toContain('/warp')
+    expect(limit.failure.message).toContain('/tor')
+    expect(limit.failure.message).toContain('/autoswitch on')
 
     const inBand: LlmError = classifyErrorPayload({ error: { type: 'FreeUsageLimitError', message: 'limit' } }, new Headers(), 'https://api.opencode.ai/zen/v1/chat/completions')
     expect(inBand.failure.code).toBe('FREE_USAGE_LIMIT')

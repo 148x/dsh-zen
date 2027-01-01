@@ -11,6 +11,7 @@ export interface EgressConfig {
   warpUpstreamProxy: Volatile<string>
   torBridges: Volatile<string[]>
   autoReset: Volatile<boolean>
+  autoSwitch: Volatile<boolean>
   autoRotate: Volatile<boolean>
   autoContinue: Volatile<boolean>
   maxRotationsPerHour: Volatile<number>
@@ -35,6 +36,7 @@ export const Config = z.object({
   warpUpstreamProxy: z.string().default('').volatile(),
   torBridges: z.array(z.string()).default([]).volatile(),
   autoReset: z.boolean().default(true).volatile(),
+  autoSwitch: z.boolean().default(true).volatile(),
   autoRotate: z.boolean().default(true).volatile(),
   autoContinue: z.boolean().default(true).volatile(),
   maxRotationsPerHour: z.number().min(1).max(1000).step(1).default(30).volatile(),

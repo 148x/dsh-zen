@@ -26,6 +26,8 @@ export interface ReadinessOptions {
   readonly autoRotate: boolean
   readonly maxRotationsPerHour: number
   readonly autoContinue?: boolean
+  /** Optional binary resolver; lets callers include system-managed helpers such as Tor. */
+  readonly findBinary?: (id: PinnedAssetID, root: string) => string | undefined
 }
 
 const ASSET_LABEL: Record<PinnedAssetID, string> = {
@@ -62,7 +64,10 @@ export function readinessFromSnapshot(snapshot: EgressSnapshot, options: Readine
   const missing: PinnedAssetID[] = []
   const present: string[] = []
   for (const id of needed) {
-    if (findDependency(id, options.root)) present.push(ASSET_LABEL[id])
+    const found = options.findBinary
+      ? options.findBinary(id, options.root)
+      : findDependency(id, options.root)
+    if (found) present.push(ASSET_LABEL[id])
     else missing.push(id)
   }
   const tunnelReady = snapshot.phase === 'ready' || snapshot.phase === 'active'

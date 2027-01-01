@@ -270,6 +270,15 @@ export class WarpManager {
   private async startMasqueProxy(configPath: string): Promise<{ ok: true; tunnel: WarpTunnel } | Failure> {
     const usque = await this.ensureAsset('usque')
     if (!usque.ok) return usque
+    const endpoint = this.pickEndpoint()
+    let connectPort: number | undefined
+    if (validWarpEndpoint(endpoint)) {
+      connectPort = Number(endpoint.slice(endpoint.lastIndexOf(':') + 1))
+      try {
+        const rewritten = rewriteMasqueConfig(readFileSync(configPath, 'utf8'), endpoint)
+        if (rewritten !== undefined) writeFileSync(configPath, rewritten, { mode: 0o600 })
+      } catch { /* registration may have replaced the config; usque reports the real error */ }
+    }
     const port = await pickFreePort()
     const username = randomCredential()
     const password = randomCredential()
@@ -280,7 +289,7 @@ export class WarpManager {
     try {
       child = spawnSupervised({
         kind: 'masque', binary: usque.path,
-        args: usqueProxyArgs({ configPath, port, username, password }),
+        args: usqueProxyArgs({ configPath, port, username, password, ...(connectPort !== undefined ? { connectPort } : {}) }),
         configPath, pidFile, logPath, env: withoutProxyEnv(),
       })
     } catch (error) {
@@ -366,7 +375,8 @@ export class WarpManager {
     const httpPort = await pickFreePort()
     let socksPort = await pickFreePort()
     while (socksPort === httpPort) socksPort = await pickFreePort()
-    const healthPort = await pickFreePort()
+    let healthPort = await pickFreePort()
+    while (healthPort === httpPort || healthPort === socksPort) healthPort = await pickFreePort()
     const httpUsername = randomCredential()
     const httpPassword = randomCredential()
     const socksUsername = randomCredential()
@@ -486,6 +496,7 @@ export class WarpManager {
     const oldTunnel = this.current
     const oldChild = this.child
     if (oldChild) { await oldChild.stop(); this.child = undefined }
+    this.rotationCounter += 1
     steps.push('enroll')
     const enrolled = await this.runRegistration(usque.path, usqueEnrollArgs(configPath), 'usque enroll')
     if (!enrolled.ok) {

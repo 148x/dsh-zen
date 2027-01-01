@@ -24,7 +24,7 @@ export interface GatewayRequestMeta {
 
 export interface GatewayOptions {
   readonly token?: string
-  readonly decide: (target: string, snapshot: EgressSnapshot) => GatewayRoute
+  readonly decide: (target: string, snapshot: EgressSnapshot) => GatewayRoute | Promise<GatewayRoute>
   readonly snapshot: () => EgressSnapshot
   readonly onRequest?: (entry: RequestLogEntry, meta: GatewayRequestMeta) => void
   readonly directFetch?: typeof fetch
@@ -196,7 +196,7 @@ export class EgressGateway {
     const snapshot = this.options.snapshot()
     let route: GatewayRoute
     try {
-      route = this.options.decide(target, snapshot)
+      route = await this.options.decide(target, snapshot)
     } catch (error) {
       req.resume()
       if (error instanceof EgressNotReadyError) {

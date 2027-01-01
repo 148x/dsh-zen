@@ -208,7 +208,6 @@ export async function proxyHttpRequest(
       method: options.method,
       path: `${url.pathname}${url.search}`,
       headers,
-      agent: false,
       createConnection: () => socket,
     }, res => {
       response = res

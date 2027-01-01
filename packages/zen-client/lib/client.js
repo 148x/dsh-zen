@@ -34,6 +34,8 @@ window.__ModuleLoader__.load({
       torBridges: 'Tor bridges (one per line)',
       torBridgesHint: 'Optional bridge lines or pluggable-transport bridge entries.',
       autoReset: 'Auto reset on free limit',
+      autoSwitch: 'Auto-switch from Direct on free limit',
+      autoSwitchHint: 'When Direct mode hits an OpenCode free limit, try WARP then Tor and save the working mode.',
       autoRotate: 'Auto rotate exit IP',
       autoContinue: 'Auto continue after recovery',
       maxRotationsPerHour: 'Max rotations per hour',
@@ -57,6 +59,33 @@ window.__ModuleLoader__.load({
       save: 'Save',
       saving: 'Saving…',
       saveFailed: 'The deployment did not accept these values; they were left for you to correct.',
+      statusTitle: 'Live egress status',
+      statusDescription: 'Live tunnel state, active technique, exit IP, and quick actions. Updates every 2 seconds.',
+      statusLoading: 'Loading egress status…',
+      statusUnavailable: 'Live status unavailable',
+      statusMode: 'Mode',
+      statusPhase: 'Phase',
+      statusTechnique: 'Active technique',
+      statusExitIp: 'Exit IP',
+      statusUnverified: 'Unverified',
+      statusAutoSwitch: 'Auto-switch',
+      statusReadiness: 'Readiness',
+      statusReady: 'Ready',
+      statusNotReady: 'Not ready',
+      statusInstalling: 'Installing',
+      statusError: 'Error',
+      statusFixes: 'Needs attention',
+      statusActions: 'Actions',
+      statusRotate: 'Rotate exit IP',
+      statusProbe: 'Verify exit IP',
+      statusRetry: 'Retry tunnel',
+      statusResetUsage: 'Reset usage counters',
+      statusAutoSwitchOn: 'Turn auto-switch on',
+      statusAutoSwitchOff: 'Turn auto-switch off',
+      statusOn: 'On',
+      statusOff: 'Off',
+      statusBusy: 'Working…',
+      statusDone: 'Done.',
     }
     var zh = {
       title: 'dsh-zen 出口与免费模型',
@@ -82,6 +111,8 @@ window.__ModuleLoader__.load({
       torBridges: 'Tor 网桥（每行一个）',
       torBridgesHint: '可选网桥行或可插拔传输网桥条目。',
       autoReset: '达到免费额度限制时自动重置',
+      autoSwitch: 'Direct 达到免费限制时自动切换',
+      autoSwitchHint: 'Direct 模式遇到 OpenCode 免费额度限制时，依次尝试 WARP 和 Tor，并保存可用的模式。',
       autoRotate: '自动轮换出口 IP',
       autoContinue: '恢复后自动继续',
       maxRotationsPerHour: '每小时最大轮换次数',
@@ -105,6 +136,33 @@ window.__ModuleLoader__.load({
       save: '保存',
       saving: '保存中…',
       saveFailed: '本部署没有接受这些值，已保留供你修改。',
+      statusTitle: '实时出口状态',
+      statusDescription: '实时显示隧道状态、当前技术、出口 IP 与快捷操作，每 2 秒刷新。',
+      statusLoading: '正在加载出口状态…',
+      statusUnavailable: '无法获取实时状态',
+      statusMode: '模式',
+      statusPhase: '阶段',
+      statusTechnique: '当前技术',
+      statusExitIp: '出口 IP',
+      statusUnverified: '未验证',
+      statusAutoSwitch: '自动切换',
+      statusReadiness: '就绪状态',
+      statusReady: '就绪',
+      statusNotReady: '未就绪',
+      statusInstalling: '安装中',
+      statusError: '错误',
+      statusFixes: '需要处理',
+      statusActions: '操作',
+      statusRotate: '轮换出口 IP',
+      statusProbe: '验证出口 IP',
+      statusRetry: '重试隧道',
+      statusResetUsage: '重置用量计数',
+      statusAutoSwitchOn: '开启自动切换',
+      statusAutoSwitchOff: '关闭自动切换',
+      statusOn: '开',
+      statusOff: '关',
+      statusBusy: '处理中…',
+      statusDone: '完成。',
     }
 
     var TEXT_FIELDS = [
@@ -116,12 +174,12 @@ window.__ModuleLoader__.load({
       'streamFirstByteMs', 'streamIdleMs', 'toolWaitMs', 'catalogRefreshMinutes',
     ]
     var BOOL_FIELDS = [
-      'autoReset', 'autoRotate', 'autoContinue', 'identityRotation',
+      'autoReset', 'autoSwitch', 'autoRotate', 'autoContinue', 'identityRotation',
       'fingerprintRotation', 'opencodeZenEnabled', 'kiloFreeEnabled',
     ]
     var FIELDS = [
       'mode', 'warpProtocol', 'warpEndpoints', 'warpUpstreamProxy', 'torBridges',
-      'autoReset', 'autoRotate', 'autoContinue', 'maxRotationsPerHour',
+      'autoReset', 'autoSwitch', 'autoRotate', 'autoContinue', 'maxRotationsPerHour',
       'maxAttemptsPerWave', 'retryDelayMs', 'identityRotation', 'fingerprintRotation',
       'streamFirstByteMs', 'streamIdleMs', 'toolWaitMs', 'opencodeZenEnabled',
       'kiloFreeEnabled', 'opencodeZenBaseUrl', 'kiloFreeBaseUrl', 'catalogRefreshMinutes',
@@ -133,6 +191,7 @@ window.__ModuleLoader__.load({
       { field: 'warpUpstreamProxy', kind: 'string' },
       { field: 'torBridges', kind: 'array' },
       { field: 'autoReset', kind: 'boolean' },
+      { field: 'autoSwitch', kind: 'boolean' },
       { field: 'autoRotate', kind: 'boolean' },
       { field: 'autoContinue', kind: 'boolean' },
       { field: 'maxRotationsPerHour', kind: 'number', min: 1, max: 1000 },
@@ -262,6 +321,7 @@ window.__ModuleLoader__.load({
       if (field === 'warpEndpoints') return 'warpEndpointsHint'
       if (field === 'warpUpstreamProxy') return 'warpUpstreamProxyHint'
       if (field === 'torBridges') return 'torBridgesHint'
+      if (field === 'autoSwitch') return 'autoSwitchHint'
       return undefined
     }
 
@@ -354,6 +414,221 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function ZenStatusPanel(props) {
+      var t = props.t
+      var statusState = React.useState(null)
+      var status = statusState[0]
+      var setStatus = statusState[1]
+      var errorState = React.useState('')
+      var error = errorState[0]
+      var setError = errorState[1]
+      var busyState = React.useState('')
+      var busy = busyState[0]
+      var setBusy = busyState[1]
+      var noticeState = React.useState('')
+      var notice = noticeState[0]
+      var setNotice = noticeState[1]
+      var actionErrorState = React.useState('')
+      var actionError = actionErrorState[0]
+      var setActionError = actionErrorState[1]
+      var reloadRef = React.useRef(null)
+      var mountedRef = React.useRef(true)
+
+      React.useEffect(function () {
+        mountedRef.current = true
+        var alive = true
+        var loading = false
+        var controller = new AbortController()
+        function load() {
+          if (loading || !alive) return
+          loading = true
+          fetch('/api/zen/status', {
+            method: 'GET',
+            headers: { accept: 'application/json' },
+            credentials: 'same-origin',
+            signal: controller.signal,
+          }).then(function (response) {
+            return response.json().catch(function () { return null }).then(function (payload) {
+              return { response: response, payload: payload }
+            })
+          }).then(function (result) {
+            if (!alive) return
+            var payload = result.payload
+            if (!result.response.ok || !payload || payload.ok === false) {
+              throw new Error((payload && (payload.error || payload.message)) || ('HTTP ' + result.response.status))
+            }
+            setStatus(payload)
+            setError('')
+          }).catch(function (err) {
+            if (!alive || (err && err.name === 'AbortError')) return
+            setError(err && err.message ? err.message : String(err))
+          }).finally(function () {
+            loading = false
+          })
+        }
+        reloadRef.current = load
+        load()
+        var timer = setInterval(load, 2000)
+        return function () {
+          alive = false
+          mountedRef.current = false
+          clearInterval(timer)
+          controller.abort()
+          if (reloadRef.current === load) reloadRef.current = null
+        }
+      }, [])
+
+      function act(action, extra) {
+        if (busy) return
+        setBusy(action)
+        setActionError('')
+        setNotice('')
+        var body = { action: action }
+        if (extra) {
+          for (var key in extra) {
+            if (Object.prototype.hasOwnProperty.call(extra, key)) body[key] = extra[key]
+          }
+        }
+        fetch('/api/zen/action', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify(body),
+        }).then(function (response) {
+          return response.json().catch(function () { return null }).then(function (payload) {
+            return { response: response, payload: payload }
+          })
+        }).then(function (result) {
+          if (!mountedRef.current) return
+          var payload = result.payload
+          if (payload && typeof payload === 'object' && payload.mode && payload.phase && payload.readiness && payload.snapshot) {
+            setStatus(payload)
+          }
+          if (!result.response.ok || !payload || payload.ok === false) {
+            throw new Error((payload && (payload.error || payload.message)) || ('HTTP ' + result.response.status))
+          }
+          setNotice(payload.message || t('statusDone'))
+          if (reloadRef.current) reloadRef.current()
+        }).catch(function (err) {
+          if (!mountedRef.current) return
+          setActionError(err && err.message ? err.message : String(err))
+        }).finally(function () {
+          if (mountedRef.current) setBusy('')
+        })
+      }
+
+      function row(label, value) {
+        return React.createElement('div', { key: label, style: { display: 'flex', gap: '8px', fontSize: '13px', padding: '2px 0' } },
+          React.createElement('span', { style: { minWidth: '130px', opacity: 0.7 } }, label),
+          React.createElement('span', { style: { wordBreak: 'break-word' } }, value)
+        )
+      }
+
+      var cardStyle = {
+        border: '1px solid var(--dsw-alias-border, rgba(127, 127, 127, 0.28))',
+        borderRadius: '8px',
+        padding: '12px',
+        marginBottom: '14px',
+      }
+      var buttonStyle = {
+        padding: '4px 10px',
+        border: '1px solid var(--dsw-alias-border, rgba(127, 127, 127, 0.35))',
+        borderRadius: '6px',
+        background: 'transparent',
+        color: 'inherit',
+        cursor: 'pointer',
+        fontSize: '12px',
+      }
+      var mutedStyle = { opacity: 0.75, fontSize: '12px' }
+      var dangerStyle = { color: 'var(--dsw-alias-danger, #d33)', fontSize: '12px', marginTop: '6px' }
+      var content
+      if (!status) {
+        content = React.createElement('div', { style: { fontSize: '13px' } },
+          error ? t('statusUnavailable') + ': ' + error : t('statusLoading'))
+      } else {
+        var fixes = status.readiness && Array.isArray(status.readiness.items)
+          ? status.readiness.items.filter(function (item) { return item && item.ok === false })
+          : []
+        var canRotate = status.mode !== 'direct' && (status.phase === 'ready' || status.phase === 'active')
+        var canRetry = status.mode !== 'direct' && (status.phase === 'failed' || status.retryable === true)
+        var disabled = busy !== ''
+        content = React.createElement('div', null,
+          row(t('statusMode'), t('mode_' + status.mode) + ' (' + status.phase + ')'),
+          row(t('statusTechnique'), status.technique || '—'),
+          row(t('statusExitIp'), status.exitIp || t('statusUnverified')),
+          row(t('statusAutoSwitch'), status.autoSwitch ? t('statusOn') : t('statusOff')),
+          row(t('statusReadiness'), status.readiness && status.readiness.ready ? t('statusReady') : t('statusNotReady')),
+          status.installing ? row(t('statusInstalling'), (status.installing.name || status.installing.id || '') + (status.installing.version ? ' ' + status.installing.version : '')) : null,
+          status.error ? row(t('statusError'), status.error) : null,
+          fixes.length > 0 ? React.createElement('div', { style: { marginTop: '6px' } },
+            React.createElement('div', { style: mutedStyle }, t('statusFixes')),
+            fixes.map(function (item) {
+              return React.createElement('div', { key: item.id, style: { fontSize: '12px', marginTop: '2px' } },
+                item.label + ': ' + item.detail + (item.hint ? ' — ' + item.hint : ''))
+            })
+          ) : null,
+          React.createElement('div', { style: { marginTop: '10px' } },
+            React.createElement('div', { style: mutedStyle }, t('statusActions')),
+            React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '4px' } },
+              ['direct', 'warp', 'tor'].map(function (mode) {
+                var style = status.mode === mode
+                  ? Object.assign({}, buttonStyle, { fontWeight: 600, background: 'var(--dsw-alias-bg-hover, rgba(127, 127, 127, 0.12))' })
+                  : buttonStyle
+                return React.createElement('button', {
+                  key: 'mode-' + mode,
+                  type: 'button',
+                  disabled: disabled,
+                  onClick: function () { act('mode', { mode: mode }) },
+                  style: style,
+                }, t('mode_' + mode))
+              })
+            ),
+            React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px' } },
+              React.createElement('button', {
+                type: 'button',
+                disabled: disabled || !canRotate,
+                onClick: function () { act('rotate') },
+                style: buttonStyle,
+              }, busy === 'rotate' ? t('statusBusy') : t('statusRotate')),
+              React.createElement('button', {
+                type: 'button',
+                disabled: disabled,
+                onClick: function () { act('probe') },
+                style: buttonStyle,
+              }, busy === 'probe' ? t('statusBusy') : t('statusProbe')),
+              canRetry ? React.createElement('button', {
+                type: 'button',
+                disabled: disabled,
+                onClick: function () { act('retry') },
+                style: buttonStyle,
+              }, busy === 'retry' ? t('statusBusy') : t('statusRetry')) : null,
+              React.createElement('button', {
+                type: 'button',
+                disabled: disabled,
+                onClick: function () { act('autoswitch', { enabled: !status.autoSwitch }) },
+                style: buttonStyle,
+              }, busy === 'autoswitch' ? t('statusBusy') : (status.autoSwitch ? t('statusAutoSwitchOff') : t('statusAutoSwitchOn'))),
+              React.createElement('button', {
+                type: 'button',
+                disabled: disabled,
+                onClick: function () { act('reset-usage') },
+                style: buttonStyle,
+              }, busy === 'reset-usage' ? t('statusBusy') : t('statusResetUsage'))
+            )
+          ),
+          actionError ? React.createElement('div', { role: 'alert', style: dangerStyle }, actionError) : null,
+          notice ? React.createElement('div', { role: 'status', style: Object.assign({}, mutedStyle, { marginTop: '6px' }) }, notice) : null,
+          error ? React.createElement('div', { style: dangerStyle }, t('statusUnavailable') + ': ' + error) : null
+        )
+      }
+
+      return React.createElement('section', { style: cardStyle },
+        React.createElement('h3', { style: { margin: '0 0 4px' } }, t('statusTitle')),
+        React.createElement('p', { style: { margin: '0 0 8px', fontSize: '12px', opacity: 0.75 } }, t('statusDescription')),
+        content
+      )
+    }
+
     function ZenSettingsPage(props) {
       var t = props.t
       var state = props.useZenSettings(function (snapshot) { return snapshot })
@@ -364,11 +639,12 @@ window.__ModuleLoader__.load({
         onDiscard: props.discard,
         flushStart: true,
       },
+        React.createElement(ZenStatusPanel, { t: t }),
         React.createElement('p', null, t('description')),
         group('mode', ['mode'], state, props),
         group('warp', ['warpProtocol', 'warpEndpoints', 'warpUpstreamProxy'], state, props),
         group('tor', ['torBridges'], state, props),
-        group('rotation', ['autoReset', 'autoRotate', 'autoContinue', 'maxRotationsPerHour', 'maxAttemptsPerWave', 'retryDelayMs', 'identityRotation', 'fingerprintRotation'], state, props),
+        group('rotation', ['autoReset', 'autoSwitch', 'autoRotate', 'autoContinue', 'maxRotationsPerHour', 'maxAttemptsPerWave', 'retryDelayMs', 'identityRotation', 'fingerprintRotation'], state, props),
         group('timeouts', ['streamFirstByteMs', 'streamIdleMs', 'toolWaitMs'], state, props),
         group('providers', ['opencodeZenEnabled', 'kiloFreeEnabled'], state, props),
         group('endpoints', ['opencodeZenBaseUrl', 'kiloFreeBaseUrl', 'catalogRefreshMinutes'], state, props)

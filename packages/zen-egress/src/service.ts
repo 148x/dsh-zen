@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
-import type {} from '@deepseek-ai/dsh-settings'
+import type { SettingsForms } from '@deepseek-ai/dsh-settings'
 import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import type { CommandInvocation } from '@deepseek-ai/dsh-commands'
@@ -12,11 +12,14 @@ import type { GatewayRoute } from './gateway.js'
 import { EgressHistoryStore, RotationLimiter, resolveEgressDataDir } from './persistence.js'
 import { RecoveryWaveEngine } from './recovery.js'
 import { detectFreeUsageLimit, shouldHandleLimit } from './detect.js'
+import { findDependency } from './deps.js'
 import { decideRoute, parseTarget, resolveRouteProxy } from './router.js'
 import { probeDirectTrace, probeTorExit, probeWarpTrace, classifyWrongRoute } from './verify.js'
 import { WarpManager, type WarpProtocol } from './warp.js'
-import { TorManager } from './tor.js'
+import { TorManager, findTorBinary } from './tor.js'
 import { EgressNotReadyError } from './types.js'
+import { sleep } from './util.js'
+import { sanitizeErrorText } from './redact.js'
 import type {
   EgressMode,
   EgressPhase,
@@ -29,7 +32,7 @@ import type {
   BurnedIpEntry,
 } from './types.js'
 import { readinessFromSnapshot, previewEgressRoute, type EgressReadiness, type RoutePreview } from './readiness.js'
-import { buildDiagnosticsJson, buildDiagnosticsReport } from './diagnostics.js'
+import { buildDiagnosticsJson, buildDiagnosticsReport, redactSnapshot } from './diagnostics.js'
 import { Config as ConfigSchema, type EgressConfig } from './config.js'
 
 export type { EgressConfig } from './config.js'
@@ -51,6 +54,24 @@ declare module '@deepseek-ai/dsh-llm/message' {
 export const WATCHDOG_INTERVAL_MS = 15_000
 export const WATCHDOG_FAILURE_THRESHOLD = 3
 export const GATEWAY_FORWARD_TIMEOUT_MS = 90_000
+export const STARTUP_SETTLE_WAIT_MS = 75_000
+export const DIRECT_EXIT_REFRESH_MS = 30_000
+export const DIRECT_EXIT_RETRY_MS = 15_000
+
+interface ConnectionFetchRouteLike {
+  readonly path: string
+  readonly methods: readonly string[]
+  readonly requestBody: 'buffered' | 'streaming'
+  readonly fetch: (request: Request) => Promise<Response>
+}
+
+type ConnectionScopeLike = Context & {
+  connection: {
+    fetch: {
+      register(route: ConnectionFetchRouteLike): (() => Promise<void>) | (() => void)
+    }
+  }
+}
 
 export interface EgressProbeResult {
   readonly url: string
@@ -100,6 +121,9 @@ export class EgressService extends Service {
   private fingerprintEpoch = 0
   private disposed = false
   private started = false
+  private directRefreshInFlight: Promise<void> | undefined
+  private directRefreshAttemptAt = 0
+  private autoSwitchInFlight: Promise<boolean> | undefined
 
   constructor(ctx: Context, private readonly config: EgressConfig) {
     super(ctx, 'zenEgress')
@@ -122,9 +146,9 @@ export class EgressService extends Service {
     await this.loadPersisted()
     const configured = this.config.mode.get()
     if (configured === 'direct') {
-      this.setSnapshot({ mode: 'direct', phase: 'off' })
+      this.setSnapshot({ ...this.snapshot, mode: 'direct', phase: 'off' })
     } else {
-      this.setSnapshot({ mode: configured, phase: 'starting', step: 'start' })
+      this.setSnapshot({ ...this.snapshot, mode: configured, phase: 'starting', step: 'start' })
     }
     try {
       await this.gateway.start()
@@ -136,13 +160,16 @@ export class EgressService extends Service {
     this.started = true
     this.bindRequestFinish()
     this.registerCommands()
+    this.registerRoutes()
     this.ctx.inject(['settings'], (scope) => {
       scope.effect(() => scope.settings.configure({ auto: false }, this.ctx.fiber))
     })
     if (configured !== 'direct') {
-      void this.setMode(configured).catch(error => {
+      void this.setMode(configured, { force: true }).catch(error => {
         this.ctx.logger.warn(`dsh-zen: initial ${configured} setup failed: ${errorText(error)}`)
       })
+    } else {
+      this.scheduleDirectExitRefresh()
     }
   }
 
@@ -181,11 +208,323 @@ export class EgressService extends Service {
       autoRotate: this.config.autoRotate.get(),
       maxRotationsPerHour: this.config.maxRotationsPerHour.get(),
       autoContinue: this.config.autoContinue.get(),
+      findBinary: (id, root) => id === 'tor' ? findTorBinary(root) : findDependency(id, root),
     })
   }
 
   previewRoute(target: string): RoutePreview {
     return previewEgressRoute(target, this.snapshot)
+  }
+
+  private activeTechnique(): string {
+    const mode = this.snapshot.mode
+    if (mode === 'direct') return 'Direct'
+    if (mode === 'warp') return this.config.warpProtocol.get() === 'wireguard' ? 'WARP/WireGuard' : 'WARP/MASQUE'
+    return 'Tor (SOCKS5 + HTTP bridge)'
+  }
+
+  private readinessView(): EgressReadiness {
+    const readiness = this.readiness()
+    return {
+      ...readiness,
+      items: readiness.items.map(item => ({
+        ...item,
+        detail: sanitizeErrorText(item.detail),
+        ...(item.hint !== undefined ? { hint: sanitizeErrorText(item.hint) } : {}),
+      })),
+    }
+  }
+
+  private publicSnapshot(snapshot: EgressSnapshot): Omit<EgressSnapshot, 'warp' | 'tor'> {
+    const { warp: _warp, tor: _tor, ...rest } = redactSnapshot(snapshot)
+    return rest
+  }
+
+  private jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+      },
+    })
+  }
+
+  private async performDirectExitRefresh(): Promise<void> {
+    try {
+      const probe = await probeDirectTrace(4_000)
+      if (this.disposed || this.snapshot.mode !== 'direct') return
+      if (probe.ok && probe.ip) {
+        this.patch({ exitIp: probe.ip, verifiedAt: Date.now() })
+      }
+    } catch (error) {
+      this.ctx.logger.debug(`dsh-zen: direct exit refresh failed: ${errorText(error)}`)
+    }
+  }
+
+  private scheduleDirectExitRefresh(): void {
+    const snap = this.snapshot
+    if (this.disposed || snap.mode !== 'direct' || this.directRefreshInFlight) return
+    const now = Date.now()
+    if (snap.exitIp && snap.verifiedAt && now - snap.verifiedAt < DIRECT_EXIT_REFRESH_MS) return
+    if (now - this.directRefreshAttemptAt < DIRECT_EXIT_RETRY_MS) return
+    this.directRefreshAttemptAt = now
+    const task = this.performDirectExitRefresh()
+    this.directRefreshInFlight = task
+    void task.finally(() => {
+      if (this.directRefreshInFlight === task) this.directRefreshInFlight = undefined
+    })
+  }
+
+  private async refreshDirectExitIfStale(): Promise<void> {
+    this.scheduleDirectExitRefresh()
+    await this.directRefreshInFlight
+  }
+
+  private async probeExit(): Promise<{ ok: boolean; ip?: string; error?: string }> {
+    const snap = this.snapshot
+    if (snap.mode === 'direct') {
+      const probe = await probeDirectTrace(6_000)
+      if (probe.ok && probe.ip) {
+        if (!this.disposed && this.snapshot.mode === 'direct') this.patch({ exitIp: probe.ip, verifiedAt: Date.now() })
+        return { ok: true, ip: probe.ip }
+      }
+      return { ok: false, error: probe.error ?? 'Direct exit IP could not be verified.' }
+    }
+    if (snap.mode === 'warp') {
+      const url = snap.warp?.httpUrl
+      if (!url) return { ok: false, error: 'WARP proxy endpoint is missing.' }
+      const probe = await probeWarpTrace(url, 15_000)
+      if (probe.ok) {
+        if (!this.disposed && this.snapshot.mode === 'warp') this.patch({ exitIp: probe.ip, verifiedAt: Date.now() })
+        return { ok: true, ip: probe.ip }
+      }
+      return { ok: false, error: probe.error }
+    }
+    const url = snap.tor?.httpUrl
+    if (!url) return { ok: false, error: 'Tor HTTP bridge endpoint is missing.' }
+    const probe = await probeTorExit(url, 20_000)
+    if (probe.ok) {
+      if (!this.disposed && this.snapshot.mode === 'tor') this.patch({ exitIp: probe.ip, verifiedAt: Date.now() })
+      return { ok: true, ip: probe.ip }
+    }
+    return { ok: false, error: probe.error }
+  }
+
+  private async statusPayload(): Promise<Record<string, unknown>> {
+    if (this.snapshot.mode === 'direct') this.scheduleDirectExitRefresh()
+    const snap = this.snapshot
+    const config = {
+      mode: this.config.mode.get(),
+      autoReset: this.config.autoReset.get(),
+      autoSwitch: this.config.autoSwitch.get(),
+      autoRotate: this.config.autoRotate.get(),
+      autoContinue: this.config.autoContinue.get(),
+      warpProtocol: this.config.warpProtocol.get(),
+      maxRotationsPerHour: this.config.maxRotationsPerHour.get(),
+      maxAttemptsPerWave: this.config.maxAttemptsPerWave.get(),
+      retryDelayMs: this.config.retryDelayMs.get(),
+      identityRotation: this.config.identityRotation.get(),
+      fingerprintRotation: this.config.fingerprintRotation.get(),
+      streamFirstByteMs: this.config.streamFirstByteMs.get(),
+      streamIdleMs: this.config.streamIdleMs.get(),
+      toolWaitMs: this.config.toolWaitMs.get(),
+      opencodeZenEnabled: this.config.opencodeZenEnabled.get(),
+      kiloFreeEnabled: this.config.kiloFreeEnabled.get(),
+      opencodeZenBaseUrl: this.config.opencodeZenBaseUrl.get(),
+      kiloFreeBaseUrl: this.config.kiloFreeBaseUrl.get(),
+      catalogRefreshMinutes: this.config.catalogRefreshMinutes.get(),
+    }
+    return {
+      ok: true,
+      mode: snap.mode,
+      phase: snap.phase,
+      technique: this.activeTechnique(),
+      exitIp: snap.exitIp ?? null,
+      verifiedAt: snap.verifiedAt ?? null,
+      activeAt: snap.activeAt ?? null,
+      rotatedAt: snap.rotatedAt ?? null,
+      step: snap.step !== undefined ? sanitizeErrorText(snap.step) : null,
+      error: snap.error !== undefined ? sanitizeErrorText(snap.error) : null,
+      retryable: snap.retryable ?? null,
+      installing: snap.installing ?? null,
+      autoSwitch: config.autoSwitch,
+      config,
+      readiness: this.readinessView(),
+      snapshot: this.publicSnapshot(snap),
+      generatedAt: Date.now(),
+    }
+  }
+
+  private async actionResponse(ok: boolean, message: string, extra: Record<string, unknown> = {}): Promise<Response> {
+    const status = await this.statusPayload()
+    return this.jsonResponse({ ...status, ...extra, ok, message })
+  }
+
+  private async actionError(message: string, statusCode = 400): Promise<Response> {
+    const status = await this.statusPayload()
+    return this.jsonResponse({ ...status, ok: false, error: message, message }, statusCode)
+  }
+
+  private async persistSettings(patch: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+    const settings = this.ctx.get('settings') as SettingsForms | undefined
+    if (!settings || typeof settings.update !== 'function') {
+      return { ok: false, error: 'Settings service is unavailable; the change was not saved.' }
+    }
+    try {
+      await settings.update('zen-egress', patch)
+      return { ok: true }
+    } catch (error) {
+      const message = sanitizeErrorText(errorText(error))
+      this.ctx.logger.warn(`dsh-zen: could not save settings: ${message}`)
+      return { ok: false, error: `Could not save settings: ${message}` }
+    }
+  }
+
+  private async switchMode(mode: EgressMode): Promise<EgressSnapshot> {
+    const snap = await this.setMode(mode)
+    const reached = mode === 'direct'
+      ? snap.mode === 'direct' && snap.phase === 'off'
+      : snap.mode === mode && (snap.phase === 'ready' || snap.phase === 'active')
+    if (reached) {
+      const saved = await this.persistSettings({ mode })
+      if (!saved.ok) this.ctx.logger.warn(`dsh-zen: switched to ${mode} but could not persist it: ${saved.error}`)
+    }
+    return snap
+  }
+
+  private async tryAutoSwitchFromDirect(): Promise<boolean> {
+    if (this.autoSwitchInFlight) return this.autoSwitchInFlight
+    const task = (async (): Promise<boolean> => {
+      const initial = this.snapshot
+      if (initial.mode !== 'direct') {
+        return (initial.mode === 'warp' || initial.mode === 'tor')
+          && (initial.phase === 'ready' || initial.phase === 'active')
+      }
+      for (const candidate of ['warp', 'tor'] as const) {
+        if (this.disposed) break
+        const snap = await this.switchMode(candidate)
+        const reached = snap.mode === candidate && (snap.phase === 'ready' || snap.phase === 'active')
+        if (reached) return true
+        this.ctx.logger.warn(`dsh-zen: Direct free-limit auto-switch to ${candidate} failed: ${sanitizeErrorText(snap.error ?? snap.phase)}`)
+      }
+      if (!this.disposed) {
+        const after = this.snapshot
+        if ((after.mode === 'warp' || after.mode === 'tor') && after.phase === 'failed') {
+          try {
+            await this.setMode('direct', { force: true })
+          } catch (error) {
+            this.ctx.logger.warn(`dsh-zen: could not restore Direct mode after auto-switch failure: ${errorText(error)}`)
+          }
+        }
+      }
+      return false
+    })()
+    this.autoSwitchInFlight = task
+    try {
+      return await task
+    } finally {
+      if (this.autoSwitchInFlight === task) this.autoSwitchInFlight = undefined
+    }
+  }
+
+  private async handleActionRequest(request: Request): Promise<Response> {
+    let body: Record<string, unknown>
+    try {
+      const parsed: unknown = await request.json()
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object')
+      body = parsed as Record<string, unknown>
+    } catch {
+      return this.jsonResponse({ ok: false, error: 'Invalid JSON action body.' }, 400)
+    }
+    const action = typeof body.action === 'string' ? body.action : ''
+    try {
+      switch (action) {
+        case 'mode': {
+          const mode = body.mode
+          if (mode !== 'direct' && mode !== 'warp' && mode !== 'tor') {
+            return this.actionError('Action "mode" requires mode direct, warp, or tor.')
+          }
+          const snap = await this.switchMode(mode)
+          const ok = mode === 'direct'
+            ? snap.mode === 'direct' && snap.phase === 'off'
+            : snap.mode === mode && (snap.phase === 'ready' || snap.phase === 'active')
+          const message = ok
+            ? `Mode set to ${mode}${mode === 'direct' ? '.' : ` (${snap.phase}${snap.exitIp ? `, exit ${snap.exitIp}` : ''}).`}`
+            : `Could not switch to ${mode}: ${sanitizeErrorText(snap.error ?? snap.phase)}`
+          return this.actionResponse(ok, message)
+        }
+        case 'rotate': {
+          const outcome = await this.rotate()
+          const ok = outcome.status === 'rotated' || outcome.status === 'unverified'
+          const message = ok
+            ? `Rotated exit IP: ${outcome.ipBefore ?? 'unknown'} -> ${outcome.ipAfter ?? 'unknown'}.`
+            : outcome.status === 'same_ip'
+              ? `Exit IP did not change (${outcome.ipAfter ?? 'unknown'}).`
+              : outcome.error ?? `Rotation ${outcome.status}.`
+          return this.actionResponse(ok, sanitizeErrorText(message), { outcome })
+        }
+        case 'probe': {
+          const result = await this.probeExit()
+          const message = result.ok
+            ? `Exit IP verified: ${result.ip ?? 'unknown'}.`
+            : `Exit probe failed: ${result.error ?? 'unknown error'}`
+          return this.actionResponse(result.ok, sanitizeErrorText(message))
+        }
+        case 'reset-usage': {
+          await this.resetUsage()
+          return this.actionResponse(true, 'Local usage counters reset.')
+        }
+        case 'retry': {
+          const currentMode = this.snapshot.mode
+          if (currentMode === 'direct') {
+            const result = await this.probeExit()
+            const message = result.ok
+              ? `Direct exit verified: ${result.ip ?? 'unknown'}.`
+              : `Direct probe failed: ${result.error ?? 'unknown error'}`
+            return this.actionResponse(result.ok, sanitizeErrorText(message))
+          }
+          const snap = await this.setMode(currentMode, { force: true })
+          const ok = snap.mode === currentMode && (snap.phase === 'ready' || snap.phase === 'active')
+          const message = ok
+            ? `${currentMode === 'warp' ? 'WARP' : 'Tor'} restarted (${snap.phase}${snap.exitIp ? `, exit ${snap.exitIp}` : ''}).`
+            : `Retry failed: ${sanitizeErrorText(snap.error ?? snap.phase)}`
+          return this.actionResponse(ok, message)
+        }
+        case 'autoswitch': {
+          if (typeof body.enabled !== 'boolean') {
+            return this.actionError('Action "autoswitch" requires a boolean "enabled" value.')
+          }
+          const saved = await this.persistSettings({ autoSwitch: body.enabled })
+          if (!saved.ok) return this.actionError(saved.error ?? 'Could not save auto-switch.', 500)
+          return this.actionResponse(true, `Auto-switch ${body.enabled ? 'on' : 'off'}.`)
+        }
+        default:
+          return this.jsonResponse({ ok: false, error: `Unknown action "${action}".` }, 400)
+      }
+    } catch (error) {
+      return this.actionResponse(false, sanitizeErrorText(errorText(error)))
+    }
+  }
+
+  private registerRoutes(): void {
+    const target = this.ctx as unknown as {
+      inject(names: readonly string[], callback: (scope: ConnectionScopeLike) => void): unknown
+    }
+    target.inject(['connection'], (scope) => {
+      scope.effect(() => scope.connection.fetch.register({
+        path: '/api/zen/status',
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: async () => this.jsonResponse(await this.statusPayload()),
+      }), 'dsh-zen: /api/zen/status route')
+      scope.effect(() => scope.connection.fetch.register({
+        path: '/api/zen/action',
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: request => this.handleActionRequest(request),
+      }), 'dsh-zen: /api/zen/action route')
+    })
   }
 
   async waitReady(timeoutMs = 15_000): Promise<boolean> {
@@ -238,13 +577,30 @@ export class EgressService extends Service {
     }
   }
 
-  private decideGateway(target: string, snapshot: EgressSnapshot): GatewayRoute {
-    const decision = decideRoute(snapshot.mode, target, snapshot)
-    const proxyUrl = resolveRouteProxy(decision, snapshot)
+  private async waitForSettled(): Promise<void> {
+    const deadline = Date.now() + STARTUP_SETTLE_WAIT_MS
+    while (!this.disposed) {
+      const snap = this.snapshot
+      if (snap.phase !== 'starting' && snap.phase !== 'rotating') return
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return
+      await sleep(Math.min(200, remaining))
+    }
+  }
+
+  private async decideGateway(target: string, snapshot: EgressSnapshot): Promise<GatewayRoute> {
+    let effective = snapshot
+    const initial = decideRoute(snapshot.mode, target, snapshot)
+    if (initial.needsTunnel && (snapshot.phase === 'starting' || snapshot.phase === 'rotating')) {
+      await this.waitForSettled()
+      effective = this.snapshot
+    }
+    const decision = decideRoute(effective.mode, target, effective)
+    const proxyUrl = resolveRouteProxy(decision, effective)
     if (decision.route === 'warp') {
       const parsed = parseTarget(target)
       if (parsed && parsed.url.protocol !== 'https:') {
-        throw new EgressNotReadyError(snapshot, 'Plain HTTP URLs cannot use WARP; the WARP proxy only carries HTTPS CONNECT')
+        throw new EgressNotReadyError(effective, 'Plain HTTP URLs cannot use WARP; the WARP proxy only carries HTTPS CONNECT')
       }
     }
     return {
@@ -359,10 +715,21 @@ export class EgressService extends Service {
     }
   }
 
-  async setMode(mode: EgressMode): Promise<EgressSnapshot> {
+  async setMode(mode: EgressMode, options: { force?: boolean } = {}): Promise<EgressSnapshot> {
+    const current = this.snapshot
+    if (!options.force) {
+      if (mode === 'direct' && current.mode === 'direct' && current.phase === 'off') return current
+      if (mode !== 'direct' && current.mode === mode
+        && (current.phase === 'ready' || current.phase === 'active'
+          || current.phase === 'starting' || current.phase === 'rotating')) {
+        if (current.phase === 'starting') await this.queue.catch(() => undefined)
+        return this.snapshot
+      }
+    }
     if (mode === 'direct') {
       this.generation += 1
       this.stopWatchdog()
+      this.directRefreshAttemptAt = 0
       this.patch({
         mode: 'direct', phase: 'off', step: undefined, error: undefined, retryable: undefined,
         exitIp: undefined, verifiedAt: undefined, activeAt: undefined,
@@ -371,6 +738,7 @@ export class EgressService extends Service {
       const stop = this.stopManagers()
       this.queue = Promise.allSettled([this.queue, stop]).then(() => undefined)
       await stop
+      this.scheduleDirectExitRefresh()
       return this.snapshot
     }
     this.generation += 1
@@ -774,6 +1142,16 @@ export class EgressService extends Service {
     }
     const snap = this.snapshot
     const mode = snap.mode
+    // Direct mode has no tunnel to rotate. When auto-reset and auto-switch are
+    // both enabled, try WARP then Tor and retry the failed request once a
+    // tunnel is ready; otherwise restore Direct and let the failure surface.
+    if (mode === 'direct') {
+      if (!detection.limit) return next()
+      if (!this.config.autoReset.get() || !this.config.autoSwitch.get()) return next()
+      const switched = await this.tryAutoSwitchFromDirect()
+      if (payload.signal.aborted || this.disposed) return next()
+      return switched ? { kind: 'retry' } : next()
+    }
     // RequestFinishPayload carries no probe or purpose field; auxiliary
     // ctx.llm.stream() calls with purposes bypass the agent request-finish hook.
     if (!shouldHandleLimit(detection, {
@@ -845,15 +1223,19 @@ export class EgressService extends Service {
         await this.resetUsage()
         return { kind: 'success', text: 'Local usage counters reset.' }
       })
-      register('status', 'Show dsh-zen egress mode, readiness, and exit status', () => {
+      register('status', 'Show dsh-zen egress mode, technique, exit IP, and readiness', async () => {
+        if (this.snapshot.mode === 'direct') await this.refreshDirectExitIfStale()
         const snap = this.snapshot
         const ready = this.readiness()
         const lines = [
           `Mode: ${snap.mode} (${snap.phase})`,
+          `Technique: ${this.activeTechnique()}`,
           snap.exitIp ? `Exit IP: ${snap.exitIp}` : 'Exit IP: unverified',
+          `Auto-switch: ${this.config.autoSwitch.get() ? 'on' : 'off'}`,
           `Readiness: ${ready.ready ? 'ready' : 'not ready'}`,
           ...ready.items.filter(item => !item.ok).map(item => `- ${item.label}: ${item.detail}`),
         ]
+        if (snap.error) lines.push(`Error: ${sanitizeErrorText(snap.error)}`)
         return { kind: 'success', text: lines.join('\n') }
       })
       register('diagnostics', 'Copy-safe redacted dsh-zen diagnostics report', async () => {
@@ -908,17 +1290,42 @@ export class EgressService extends Service {
         ]
         return { kind: 'success', text: lines.join('\n') }
       })
+      const switchModeCommand = async (mode: EgressMode): Promise<CommandResult> => {
+        const snap = await this.switchMode(mode)
+        const reached = mode === 'direct'
+          ? snap.mode === 'direct' && snap.phase === 'off'
+          : snap.mode === mode && (snap.phase === 'ready' || snap.phase === 'active')
+        if (!reached) {
+          return { kind: 'error', text: sanitizeErrorText(snap.error ?? `Could not switch to ${mode}.`) }
+        }
+        return {
+          kind: 'success',
+          text: `Egress mode set to ${mode}${mode === 'direct' ? '.' : ` (${snap.phase}${snap.exitIp ? `, exit ${snap.exitIp}` : ''}).`}`,
+        }
+      }
       register('mode', 'Switch egress mode: direct, warp, or tor', async (invocation) => {
         const value = invocation.rawInput.trim().toLowerCase()
         if (value !== 'direct' && value !== 'warp' && value !== 'tor') {
           return { kind: 'error', text: 'Usage: /mode <direct|warp|tor>' }
         }
-        const snap = await this.setMode(value)
-        if (snap.mode !== value || (value !== 'direct' && snap.phase === 'failed')) {
-          return { kind: 'error', text: snap.error ?? `Could not switch to ${value}.` }
-        }
-        return { kind: 'success', text: `Egress mode set to ${value}${value === 'direct' ? '.' : ` (${snap.phase}${snap.exitIp ? `, exit ${snap.exitIp}` : ''}).`}` }
+        return switchModeCommand(value)
       }, '<direct|warp|tor>')
+      register('direct', 'Switch egress mode to Direct', () => switchModeCommand('direct'))
+      register('warp', 'Switch egress mode to WARP', () => switchModeCommand('warp'))
+      register('tor', 'Switch egress mode to Tor', () => switchModeCommand('tor'))
+      register('autoswitch', 'Enable or disable automatic WARP/Tor failover from Direct free limits', async (invocation) => {
+        const value = invocation.rawInput.trim().toLowerCase()
+        if (value === '') {
+          return { kind: 'success', text: `Auto-switch is ${this.config.autoSwitch.get() ? 'on' : 'off'}. Usage: /autoswitch on|off` }
+        }
+        if (value !== 'on' && value !== 'off') {
+          return { kind: 'error', text: 'Usage: /autoswitch on|off' }
+        }
+        const enabled = value === 'on'
+        const saved = await this.persistSettings({ autoSwitch: enabled })
+        if (!saved.ok) return { kind: 'error', text: saved.error ?? 'Could not save auto-switch setting.' }
+        return { kind: 'success', text: `Auto-switch ${enabled ? 'on' : 'off'}.` }
+      }, '[on|off]')
       register('larp', 'Open dsh-zen settings', () => ({
         kind: 'success',
         text: 'Opening dsh-zen settings.',

@@ -374,7 +374,10 @@ function classifyFailure(
     && /FreeUsageLimitError/.test(bodyText.length > 0 ? bodyText : detail)
     && !/\b(?:BudgetLimit|GoUsageLimitError)\b/.test(bodyText)
   if (freeLimit) {
-    return failureError(message, 'FREE_USAGE_LIMIT', {
+    const guidance = 'OpenCode free-pool usage limit reached. The free tier is provider-managed, not unlimited, and applies time/IP limits. '
+      + 'Wait for the provider reset window, switch egress with /warp or /tor, or enable automatic failover with /autoswitch on. '
+      + 'Use /status to check the active route.'
+    return failureError(`${guidance} Provider detail: ${message}`, 'FREE_USAGE_LIMIT', {
       ...(status !== undefined ? { status } : {}),
       ...retryAfterFacts(headers, status, bodyText),
     })
