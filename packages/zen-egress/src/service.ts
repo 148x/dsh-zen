@@ -143,6 +143,7 @@ export class EgressService extends Service {
       onRequest: (entry) => this.recordRequest(entry),
       forwardTimeoutMs: Math.max(1_000, this.config.streamFirstByteMs.get()),
       impersonate: () => this.config.impersonateTls.get() ? findDependency('impersonate', this.dataDir) : undefined,
+      debugLog: line => this.ctx.logger.info(`dsh-zen: ${line}`),
     })
     this.recovery = this.makeRecovery()
     ctx.effect(() => async () => { await this.dispose() })
@@ -1019,8 +1020,10 @@ export class EgressService extends Service {
         signal: AbortSignal.timeout(ROTATE_POOL_CHECK_TIMEOUT_MS),
       })
       await response.body?.cancel().catch(() => undefined)
+      this.ctx.logger.info(`dsh-zen: pool gate probe on ${this.snapshot.exitIp ?? 'unknown'} -> HTTP ${response.status}`)
       return response.status === 429 ? 'limited' : 'pass'
-    } catch {
+    } catch (error) {
+      this.ctx.logger.info(`dsh-zen: pool gate probe error: ${errorText(error)}`)
       return 'error'
     }
   }

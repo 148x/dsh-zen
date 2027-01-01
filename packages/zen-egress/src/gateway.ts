@@ -34,6 +34,8 @@ export interface GatewayOptions {
   readonly maxBodyBytes?: number
   /** Resolves the managed curl-impersonate binary, or undefined when unavailable. */
   readonly impersonate?: () => string | undefined
+  /** Debug sink for transport-level decisions. */
+  readonly debugLog?: (line: string) => void
 }
 
 const HOP_BY_HOP = new Set([
@@ -269,6 +271,7 @@ export class EgressGateway {
           proxyUrl: route.proxyUrl,
           signal: abort.signal,
           connectTimeoutMs: Math.min(forwardTimeoutMs, 30_000),
+          ...(this.options.debugLog ? { log: line => this.options.debugLog!(`impersonate ${line}`) } : {}),
         })
         clearTimeout(timer)
         res.writeHead(upstream.statusCode, copyHeaders(upstream.headers))

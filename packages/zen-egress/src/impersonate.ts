@@ -18,6 +18,8 @@ export interface ImpersonateRequestOptions {
   readonly impersonateTarget?: string
   readonly connectTimeoutMs?: number
   readonly signal?: AbortSignal
+  /** Debug sink; every transport decision and response metric lands here. */
+  readonly log?: (line: string) => void
 }
 
 export interface ImpersonateResponse {
@@ -63,6 +65,7 @@ export async function impersonateHttpRequest(options: ImpersonateRequestOptions)
   } catch (error) {
     throw new TunnelError('IMPERSONATE', `Could not start curl-impersonate: ${error instanceof Error ? error.message : String(error)}`)
   }
+  options.log?.(`spawn target=${options.target} method=${options.method} proxy=${options.proxyUrl !== undefined} body=${options.body?.length ?? 0}B impersonate=${options.impersonateTarget ?? IMPERSONATE_TARGET}`)
   const aborted = (): void => { child.kill('SIGKILL') }
   options.signal?.addEventListener('abort', aborted, { once: true })
   if (options.signal?.aborted) aborted()
@@ -82,6 +85,8 @@ export async function impersonateHttpRequest(options: ImpersonateRequestOptions)
   const headerDone = new Promise<ImpersonateStream>((resolve, reject) => {
     let buffer = Buffer.alloc(0)
     let resolvedHeaderBlock = false
+    let bodyBytes = 0
+    let skippedPreambles = 0
     const fail = (error: TunnelError): void => {
       options.signal?.removeEventListener('abort', aborted)
       reject(error)
@@ -95,26 +100,44 @@ export async function impersonateHttpRequest(options: ImpersonateRequestOptions)
     child.stdout?.on('data', (chunk: Buffer) => {
       if (resolvedHeaderBlock) return
       buffer = Buffer.concat([buffer, chunk])
-      const split = findHeaderSplit(buffer)
-      if (split === undefined) return
-      const parsed = parseHeaderBlock(buffer.subarray(0, split.bodyStart).toString('utf8'))
-      if (parsed === undefined) return
-      if (parsed.statusCode < 200) {
-        // 1xx interim: drop it and keep parsing the real header block.
+      // Loop: a proxy hop emits its own header blocks before the real response —
+      // "HTTP/1.1 200 Connection Established" from CONNECT, then interim 1xx.
+      for (;;) {
+        const split = findHeaderSplit(buffer)
+        if (split === undefined) return
+        const blockText = buffer.subarray(0, split.bodyStart).toString('utf8')
+        const parsed = parseHeaderBlock(blockText)
+        if (parsed === undefined) return
+        const isPreamble = isPreambleBlock(parsed, blockText)
+        if (!isPreamble) {
+          resolvedHeaderBlock = true
+          options.signal?.removeEventListener('abort', aborted)
+          options.log?.(`response status=${parsed.statusCode} preambles=${skippedPreambles} headers=${Object.keys(parsed.headers).length} firstBody=${buffer.length - split.bodyStart}B`)
+          const stream: ImpersonateStream = Object.assign(new PassThrough(), {
+            statusCode: parsed.statusCode,
+            headers: parsed.headers,
+            complete: false,
+          })
+          const body = buffer.subarray(split.bodyStart)
+          bodyBytes = body.length
+          if (body.length > 0) stream.write(body)
+          child.stdout?.removeAllListeners()
+          child.stdout?.on('data', (next: Buffer) => {
+            bodyBytes += next.length
+            stream.write(next)
+          })
+          child.stdout?.once('end', () => {
+            options.log?.(`stream end total=${bodyBytes}B status=${parsed.statusCode}`)
+            stream.end()
+          })
+          child.stdout?.on('error', () => stream.destroy())
+          resolve(stream)
+          return
+        }
+        skippedPreambles += 1
+        options.log?.(`preamble ${skippedPreambles}: ${blockText.split(/\r?\n/)[0]?.trim()}`)
         buffer = buffer.subarray(split.bodyStart)
-        return
       }
-      resolvedHeaderBlock = true
-      options.signal?.removeEventListener('abort', aborted)
-      const stream: ImpersonateStream = Object.assign(new PassThrough(), {
-        statusCode: parsed.statusCode,
-        headers: parsed.headers,
-        complete: false,
-      })
-      if (split.bodyStart < buffer.length) stream.write(buffer.subarray(split.bodyStart))
-      child.stdout?.removeAllListeners()
-      child.stdout?.pipe(stream)
-      resolve(stream)
     })
   })
 
@@ -129,6 +152,22 @@ export async function impersonateHttpRequest(options: ImpersonateRequestOptions)
 
 interface HeaderSplit {
   readonly bodyStart: number
+}
+
+/**
+ * True for blocks that are transport preamble, not the response: the CONNECT
+ * tunnel's own "200 Connection Established" and interim 1xx replies. Without
+ * this the gateway hands the real response headers downstream as body bytes,
+ * which parses as an empty SSE stream.
+ */
+function isPreambleBlock(
+  parsed: { statusCode: number; headers: http.IncomingHttpHeaders },
+  blockText: string,
+): boolean {
+  if (parsed.statusCode < 200) return true
+  if (/established/i.test(blockText.split(/\r?\n/)[0] ?? '')) return true
+  if (parsed.statusCode === 200 && Object.keys(parsed.headers).length === 0) return true
+  return false
 }
 
 function findHeaderSplit(buffer: Buffer): HeaderSplit | undefined {
