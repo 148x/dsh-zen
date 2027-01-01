@@ -48,7 +48,9 @@ export const ZEN_RETRY_POLICY: ResolvedRetryPolicy = resolveRetryPolicy({
 }, 'llm-zen provider retryPolicy')
 
 export class ZenAdapter extends LlmAdapter {
-  constructor(private readonly options: ZenAdapterOptions) {}
+  constructor(private readonly options: ZenAdapterOptions) {
+    super()
+  }
 
   private settings(provider: ProviderID) {
     return this.options.egress().providerSettings(provider)
