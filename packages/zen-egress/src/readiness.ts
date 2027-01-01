@@ -170,7 +170,7 @@ export function previewEgressRoute(target: string, snapshot: EgressSnapshot): Ro
     route: decision.route,
     reason: decision.reason,
     needsTunnel: decision.needsTunnel,
-    ...(transport !== undefined ? { transport } : {}),
+    ...(transport !== undefined && error === undefined ? { transport } : {}),
     ready,
     ...(error !== undefined ? { error } : {}),
   }

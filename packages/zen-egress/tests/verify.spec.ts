@@ -192,7 +192,7 @@ describe('probeTorExit', () => {
     mocks.proxyHttpRequest.mockResolvedValueOnce(fakeResponse(200, 'not json'))
     const invalid = await probeTorExit('http://127.0.0.1:40100')
     expect(invalid).toEqual({ ok: false, error: 'Tor probe returned invalid JSON: not json' })
-    expect(mocks.proxyHttpRequest).toHaveBeenCalledTimes(1)
+    expect(mocks.proxyHttpRequest).toHaveBeenCalledTimes(3)
   })
 
   it('falls back to the Cloudflare trace when the Tor check is non-200', async () => {

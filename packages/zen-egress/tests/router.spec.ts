@@ -87,7 +87,7 @@ describe('parseTarget', () => {
     })
     const url = new URL('http://127.0.0.1:8080/path')
     const parsedUrl = parseTarget(url)
-    expect(parsedUrl?.url).toBe(url)
+    expect(parsedUrl?.url?.href).toBe(url.href)
     expect(parsedUrl?.host).toBe('127.0.0.1')
     expect(parsedUrl?.port).toBe('8080')
     const req = new Request('https://api.opencode.ai:8443/v1/chat')

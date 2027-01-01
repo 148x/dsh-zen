@@ -67,7 +67,11 @@ function structured(input: DiagnosticsInput): Record<string, unknown> {
       ...(snapshot.tor ? { tor: snapshot.tor } : {}),
     },
     rotations: (input.rotations ?? []).slice(0, 20).map(entry => rotationView(entry, true)),
-    burnedIps: (input.burnedIps ?? []).slice(0, 50).map(entry => ({ ...entry })),
+    burnedIps: (input.burnedIps ?? []).slice(0, 50).map(entry => ({
+      ...entry,
+      reason: sanitizeErrorText(entry.reason),
+      ...(entry.mode !== undefined ? { mode: sanitizeErrorText(entry.mode) } : {}),
+    })),
     usage: (input.usage ?? []).slice(0, 50).map(entry => ({ ...entry })),
   }
 }

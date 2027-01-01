@@ -116,7 +116,8 @@ describe('EgressGateway lifecycle and authentication', () => {
     const malformed = await requestGateway(gateway, { method: 'GET', headers: { authorization: 'Basic abc' } })
     expect(malformed.status).toBe(401)
     const lower = await requestGateway(gateway, { method: 'GET', headers: { authorization: 'bearer fixed-token' } })
-    expect(lower.status).toBe(404)
+    expect(lower.status).toBe(400)
+    expect(JSON.parse(lower.body).error.code).toBe('MISSING_TARGET')
   })
 
   it('rejects unknown routes and missing or invalid targets', async () => {

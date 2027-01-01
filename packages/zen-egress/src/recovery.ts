@@ -124,7 +124,8 @@ export class RecoveryWaveEngine {
 
     const now = this.now()
     if (this.active) return this.skip('wave-active')
-    if (now < (this.waveTimes.at(-1) ?? 0) + this.cooldownMs) return this.skip('cooldown')
+    const lastWaveAt = this.waveTimes.at(-1)
+    if (lastWaveAt !== undefined && now < lastWaveAt + this.cooldownMs) return this.skip('cooldown')
     this.pruneWindow(now)
     if (this.waveTimes.length >= this.maxWavesPerWindow) {
       return { ...this.skip('window-cap'), retryAfterMs: Math.max(0, (this.waveTimes[0] ?? now) + this.windowMs - now) }

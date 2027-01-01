@@ -41,18 +41,33 @@ function readRequestBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let size = 0
+    let done = false
     req.on('data', (chunk: Buffer) => {
+      if (done) return
       size += chunk.length
       if (size > limit) {
+        done = true
+        chunks.length = 0
         reject(new Error(`request body exceeds ${limit} bytes`))
-        req.destroy()
         return
       }
       chunks.push(chunk)
     })
-    req.once('end', () => resolve(Buffer.concat(chunks)))
-    req.once('error', reject)
-    req.once('aborted', () => reject(new Error('request aborted')))
+    req.once('end', () => {
+      if (done) return
+      done = true
+      resolve(Buffer.concat(chunks))
+    })
+    req.once('error', (error: unknown) => {
+      if (done) return
+      done = true
+      reject(error)
+    })
+    req.once('aborted', () => {
+      if (done) return
+      done = true
+      reject(new Error('request aborted'))
+    })
   })
 }
 
@@ -205,6 +220,7 @@ export class EgressGateway {
       if (bodyAllowed) body = await readRequestBody(req, this.options.maxBodyBytes ?? 32 * 1024 * 1024)
       else req.resume()
     } catch (error) {
+      req.resume()
       jsonError(res, 413, 'BODY_TOO_LARGE', error instanceof Error ? error.message : String(error))
       return
     }
