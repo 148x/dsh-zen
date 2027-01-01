@@ -1,4 +1,5 @@
 /** Host-side egress service: gateway, tunnel lifecycle, rotation, recovery, and diagnostics. */
+import { randomBytes } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
@@ -57,6 +58,10 @@ export const GATEWAY_FORWARD_TIMEOUT_MS = 90_000
 export const STARTUP_SETTLE_WAIT_MS = 75_000
 export const DIRECT_EXIT_REFRESH_MS = 30_000
 export const DIRECT_EXIT_RETRY_MS = 15_000
+/** Bounded pool re-tests inside one rotate() call. */
+export const ROTATE_POOL_CHECK_ATTEMPTS = 3
+export const ROTATE_POOL_CHECK_TIMEOUT_MS = 20_000
+export const POOL_PROBE_TARGET = 'https://opencode.ai/zen/v1/chat/completions'
 
 interface ConnectionFetchRouteLike {
   readonly path: string
@@ -852,7 +857,7 @@ export class EgressService extends Service {
     this.startWatchdog()
   }
 
-  async rotate(mode?: RotationMode): Promise<RotationOutcome> {
+  async rotate(mode?: RotationMode, poolAttempts = ROTATE_POOL_CHECK_ATTEMPTS): Promise<RotationOutcome> {
     const snap = this.snapshot
     const targetMode = mode ?? (isRotationMode(snap.mode) ? snap.mode : undefined)
     if (!targetMode) {
@@ -944,7 +949,61 @@ export class EgressService extends Service {
         retryable: true,
       })
     }
+    // A fresh exit that still hits the free-pool gate is worthless: test the
+    // gate through the live tunnel, burn on a real 429, and seek another exit
+    // while the per-rotate budget allows.
+    if (
+      this.config.rotatePoolCheck.get()
+      && (outcome.status === 'rotated' || outcome.status === 'unverified')
+      && poolAttempts > 1
+    ) {
+      const verdict = await this.poolGateCheck()
+      if (verdict === 'limited') {
+        if (outcome.ipAfter) await this.burnIp(outcome.ipAfter, 'free-usage-limit')
+        this.ctx.logger.info(`dsh-zen: rotated exit ${outcome.ipAfter ?? 'unknown'} still hits the free-pool gate; rotating again.`)
+        return this.rotate(mode, poolAttempts - 1)
+      }
+    }
     return outcome
+  }
+
+  /** One bounded free-pool probe through the live tunnel. 429 means the exit's pool bucket is spent. */
+  private async poolGateCheck(): Promise<'pass' | 'limited' | 'error'> {
+    const identity = randomBytes(32).toString('hex')
+    const sessionId = `ses_${identity.slice(0, 24)}`
+    const affinity = `ses_${identity.slice(24, 64)}`
+    // stream:true is required: the pool gate only applies to inference requests,
+    // a stream:false probe validates past the gate and would read as a false pass.
+    const body = JSON.stringify({
+      model: 'deepseek-v4.1-flash-free',
+      messages: [{ role: 'user', content: 'ping' }],
+      stream: true,
+      max_tokens: 16,
+    })
+    try {
+      const response = await fetch(this.gateway.endpoint, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${this.gateway.token}`,
+          'x-zen-target': POOL_PROBE_TARGET,
+          'x-zen-provider': 'pool-probe',
+          'content-type': 'application/json',
+          'accept': 'text/event-stream',
+          'user-agent': 'opencode/unknown/2.3.0/opencode',
+          'x-opencode-client': 'opencode',
+          'x-opencode-session-id': sessionId,
+          'x-session-affinity': affinity,
+          'X-Session-Id': affinity,
+          'x-opencode-session': affinity,
+        },
+        body,
+        signal: AbortSignal.timeout(ROTATE_POOL_CHECK_TIMEOUT_MS),
+      })
+      await response.body?.cancel().catch(() => undefined)
+      return response.status === 429 ? 'limited' : 'pass'
+    } catch {
+      return 'error'
+    }
   }
 
   private async recordRotation(mode: RotationMode, outcome: RotationOutcome): Promise<void> {

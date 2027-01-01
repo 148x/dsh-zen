@@ -19,6 +19,7 @@ export interface EgressConfig {
   retryDelayMs: Volatile<number>
   identityRotation: Volatile<boolean>
   fingerprintRotation: Volatile<boolean>
+  rotatePoolCheck: Volatile<boolean>
   streamFirstByteMs: Volatile<number>
   streamIdleMs: Volatile<number>
   toolWaitMs: Volatile<number>
@@ -42,8 +43,11 @@ export const Config = z.object({
   maxRotationsPerHour: z.number().min(1).max(1000).step(1).default(30).volatile(),
   maxAttemptsPerWave: z.number().min(1).max(20).step(1).default(5).volatile(),
   retryDelayMs: z.number().min(0).max(60_000).step(1).default(1_000).volatile(),
-  identityRotation: z.boolean().default(false).volatile(),
-  fingerprintRotation: z.boolean().default(false).volatile(),
+  // LarpCode parity: fresh session/cache identity per exit is on by default;
+  // stable identity carries a burned pool bucket across otherwise fresh IPs.
+  identityRotation: z.boolean().default(true).volatile(),
+  fingerprintRotation: z.boolean().default(true).volatile(),
+  rotatePoolCheck: z.boolean().default(true).volatile(),
   streamFirstByteMs: z.number().min(1_000).max(600_000).step(1).default(90_000).volatile(),
   streamIdleMs: z.number().min(1_000).max(600_000).step(1).default(120_000).volatile(),
   toolWaitMs: z.number().min(1_000).max(600_000).step(1).default(120_000).volatile(),

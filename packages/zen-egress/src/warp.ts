@@ -296,7 +296,7 @@ export class WarpManager {
       return { ok: false, step: 'start', error: `Could not start usque: ${error instanceof Error ? error.message : String(error)}` }
     }
     this.child = child
-    const ready = await this.waitMasqueReady(child, httpUrl, this.options.readyTimeoutMs ?? 20_000)
+    const ready = await this.waitMasqueReady(child, httpUrl, this.options.readyTimeoutMs ?? 45_000)
     if (!ready.ok) {
       await child.stop()
       this.child = undefined
