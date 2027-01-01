@@ -13,7 +13,7 @@ import type { GatewayRoute } from './gateway.js'
 import { EgressHistoryStore, RotationLimiter, resolveEgressDataDir } from './persistence.js'
 import { RecoveryWaveEngine, RecoveryStrikeGate } from './recovery.js'
 import { detectFreeUsageLimit, shouldHandleLimit } from './detect.js'
-import { findDependency } from './deps.js'
+import { findDependency, ensureDependency } from './deps.js'
 import { decideRoute, parseTarget, resolveRouteProxy } from './router.js'
 import { probeDirectTrace, probeTorExit, probeWarpTrace, classifyWrongRoute } from './verify.js'
 import { WarpManager, type WarpProtocol } from './warp.js'
@@ -142,6 +142,7 @@ export class EgressService extends Service {
       snapshot: () => this.snapshot,
       onRequest: (entry) => this.recordRequest(entry),
       forwardTimeoutMs: Math.max(1_000, this.config.streamFirstByteMs.get()),
+      impersonate: () => this.config.impersonateTls.get() ? findDependency('impersonate', this.dataDir) : undefined,
     })
     this.recovery = this.makeRecovery()
     ctx.effect(() => async () => { await this.dispose() })
@@ -760,6 +761,8 @@ export class EgressService extends Service {
       if (gen !== this.generation || this.disposed) return
       await this.stopManagers()
       if (gen !== this.generation || this.disposed) return
+      await this.ensureImpersonate()
+      if (gen !== this.generation || this.disposed) return
       if (mode === 'warp') await this.startWarp(gen)
       else await this.startTor(gen)
     }
@@ -773,6 +776,20 @@ export class EgressService extends Service {
       }
     }
     return this.snapshot
+  }
+
+  /** curl-impersonate backs the browser-grade TLS path for managed hosts. */
+  private async ensureImpersonate(): Promise<void> {
+    if (!this.config.impersonateTls.get()) return
+    if (findDependency('impersonate', this.dataDir)) return
+    try {
+      const result = await ensureDependency('impersonate', { root: this.dataDir, timeoutMs: 60_000 })
+      if (!result.ok) {
+        this.ctx.logger.warn(`dsh-zen: curl-impersonate unavailable: ${result.error}; managed requests keep the plain TLS path.`)
+      }
+    } catch (error) {
+      this.ctx.logger.warn(`dsh-zen: curl-impersonate install failed: ${errorText(error)}; managed requests keep the plain TLS path.`)
+    }
   }
 
   private async startWarp(gen: number): Promise<void> {
@@ -969,9 +986,11 @@ export class EgressService extends Service {
 
   /** One bounded free-pool probe through the live tunnel. 429 means the exit's pool bucket is spent. */
   private async poolGateCheck(): Promise<'pass' | 'limited' | 'error'> {
-    const identity = randomBytes(32).toString('hex')
-    const sessionId = `ses_${identity.slice(0, 24)}`
-    const affinity = `ses_${identity.slice(24, 64)}`
+    const digest = randomBytes(32)
+    // opencode.ai session ids: ses_ + 12 hex time-prefix + 14 base62 chars;
+    // affinity: ses_ + 64 hex. Malformed shapes read as hostile identity.
+    const sessionId = `ses_${digest.subarray(0, 6).toString('hex')}${digest.subarray(6, 13).toString('base64url').slice(0, 14).replace(/[^A-Za-z0-9]/g, 'A')}`
+    const affinity = `ses_${digest.subarray(13, 45).toString('hex')}`
     // stream:true is required: the pool gate only applies to inference requests,
     // a stream:false probe validates past the gate and would read as a false pass.
     const body = JSON.stringify({

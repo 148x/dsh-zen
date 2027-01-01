@@ -369,8 +369,10 @@ dsh-zen:
     maxRotationsPerHour: 30
     maxAttemptsPerWave: 5
     retryDelayMs: 1000
-    identityRotation: false
-    fingerprintRotation: false
+    identityRotation: true
+    fingerprintRotation: true
+    rotatePoolCheck: true
+    impersonateTls: true
   warp:
     protocol: masque
     endpoints: []
@@ -387,7 +389,8 @@ The YAML above is the original nested proposal. The implemented schema in
 `packages/zen-egress/src/config.ts` is flat: `mode`, `warpProtocol`,
 `warpEndpoints`, `warpUpstreamProxy`, `torBridges`, `autoReset`, `autoSwitch`,
 `autoRotate`, `autoContinue`, `maxRotationsPerHour`, `maxAttemptsPerWave`, `retryDelayMs`,
-`identityRotation`, `fingerprintRotation`, `streamFirstByteMs`, `streamIdleMs`,
+`identityRotation`, `fingerprintRotation`, `rotatePoolCheck`, `impersonateTls`,
+`streamFirstByteMs`, `streamIdleMs`,
 `toolWaitMs`, `opencodeZenEnabled`, `kiloFreeEnabled`, `opencodeZenBaseUrl`,
 `kiloFreeBaseUrl`, and `catalogRefreshMinutes`.
 

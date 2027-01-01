@@ -20,6 +20,7 @@ export interface EgressConfig {
   identityRotation: Volatile<boolean>
   fingerprintRotation: Volatile<boolean>
   rotatePoolCheck: Volatile<boolean>
+  impersonateTls: Volatile<boolean>
   streamFirstByteMs: Volatile<number>
   streamIdleMs: Volatile<number>
   toolWaitMs: Volatile<number>
@@ -48,6 +49,7 @@ export const Config = z.object({
   identityRotation: z.boolean().default(true).volatile(),
   fingerprintRotation: z.boolean().default(true).volatile(),
   rotatePoolCheck: z.boolean().default(true).volatile(),
+  impersonateTls: z.boolean().default(true).volatile(),
   streamFirstByteMs: z.number().min(1_000).max(600_000).step(1).default(90_000).volatile(),
   streamIdleMs: z.number().min(1_000).max(600_000).step(1).default(120_000).volatile(),
   toolWaitMs: z.number().min(1_000).max(600_000).step(1).default(120_000).volatile(),

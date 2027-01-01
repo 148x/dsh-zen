@@ -5,6 +5,8 @@ import { Readable } from 'node:stream'
 import { EgressNotReadyError } from './types.js'
 import type { EgressMode, EgressSnapshot, RequestLogEntry, RouteReason } from './types.js'
 import { proxyHttpRequest } from './transport.js'
+import { isOpencodeHost } from './router.js'
+import { impersonateHttpRequest } from './impersonate.js'
 
 export interface GatewayRoute {
   readonly route: EgressMode
@@ -30,6 +32,8 @@ export interface GatewayOptions {
   readonly directFetch?: typeof fetch
   readonly forwardTimeoutMs?: number
   readonly maxBodyBytes?: number
+  /** Resolves the managed curl-impersonate binary, or undefined when unavailable. */
+  readonly impersonate?: () => string | undefined
 }
 
 const HOP_BY_HOP = new Set([
@@ -252,7 +256,25 @@ export class EgressGateway {
     }
 
     try {
-      if (route.proxyUrl) {
+      const impersonateBinary = this.options.impersonate?.()
+      if (impersonateBinary !== undefined && isOpencodeHost(map.hostname)) {
+        // Managed hosts go out through curl-impersonate: the free-pool gate
+        // scores client TLS, and undici's fingerprint gets streams cut.
+        const upstream = await impersonateHttpRequest({
+          binary: impersonateBinary,
+          target,
+          method,
+          headers: upstreamHeaders,
+          ...(bodyAllowed && body.length > 0 ? { body } : {}),
+          proxyUrl: route.proxyUrl,
+          signal: abort.signal,
+          connectTimeoutMs: Math.min(forwardTimeoutMs, 30_000),
+        })
+        clearTimeout(timer)
+        res.writeHead(upstream.statusCode, copyHeaders(upstream.headers))
+        const status = upstream.statusCode
+        this.streamIncoming(upstream, res, () => finishLog(status))
+      } else if (route.proxyUrl) {
         const upstream = await proxyHttpRequest(route.proxyUrl, target, {
           method,
           headers: upstreamHeaders,

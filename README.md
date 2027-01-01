@@ -267,11 +267,23 @@ to another WARP protocol. Plain HTTP destinations under WARP fail closed.
   in the native settings page or profile YAML to disable that part. Manual
   and automatic rotations share the same cap.
 
-- **Identity and fingerprint options:** `identityRotation` (default `false`)
+- **Identity and fingerprint options:** `identityRotation` (default `true`)
   reseeds OpenCode-shaped session, affinity, and cache identifiers after
-  rotation. `fingerprintRotation` (default `false`) advances a fingerprint
-  epoch that reseeds identity headers; the transport still uses Node `fetch`
-  headers. These options do not guarantee that provider-bound limits reset.
+  rotation. `fingerprintRotation` (default `true`) advances a fingerprint
+  epoch that reseeds identity headers. A stable identity carries a burned
+  free-pool bucket across otherwise fresh exits, so these stay on unless the
+  gateway rejects rotated identifiers.
+
+- **Browser-grade TLS:** managed `opencode.ai` requests go through the pinned
+  `curl-impersonate` binary (`DSH_ZEN_CURL_IMPERSONATE` override, SHA-256
+  verified) so the free-pool TLS gate sees a real Chrome client hello instead
+  of undici. `impersonateTls` (default `true`) disables the path; without the
+  binary, requests keep the plain Node `fetch` TLS. Direct mode stays on
+  Node `fetch` for stock-OpenCode request parity.
+
+- **Pool check on rotate:** `rotatePoolCheck` (default `true`) tests each new
+  exit against the free-pool gate with one bounded streaming probe; a 429
+  burns that exit and rotation seeks another (up to 3 per rotate call).
 
 - **Resilience and diagnostics:** dependency installs are lock-protected and
   download from optional mirrors configured through
@@ -391,8 +403,10 @@ The host settings namespace is the row id `zen-egress`. All fields are
 | `maxRotationsPerHour` | `30` | Shared rolling-hour cap for manual and automatic rotations (1–1000) |
 | `maxAttemptsPerWave` | `5` | Rotation attempts per recovery wave (1–20) |
 | `retryDelayMs` | `1000` | Delay between rotation attempts (0–60,000) |
-| `identityRotation` | `false` | Reseed OpenCode-shaped session/affinity/cache identifiers after rotation |
-| `fingerprintRotation` | `false` | Advance fingerprint epoch after rotation; reseeds identity headers |
+| `identityRotation` | `true` | Reseed OpenCode-shaped session/affinity/cache identifiers after rotation |
+| `fingerprintRotation` | `true` | Advance fingerprint epoch after rotation; reseeds identity headers |
+| `rotatePoolCheck` | `true` | Test each rotated exit against the free-pool gate; burn real 429 exits |
+| `impersonateTls` | `true` | Route managed opencode.ai requests through pinned curl-impersonate |
 | `streamFirstByteMs` | `90000` | Gateway/provider first-byte timeout (1,000–600,000) |
 | `streamIdleMs` | `120000` | Provider SSE idle timeout (1,000–600,000) |
 | `toolWaitMs` | `120000` | Reserved tool-wait timeout; exposed but not enforced |
