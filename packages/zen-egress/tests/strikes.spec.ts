@@ -7,16 +7,14 @@ import {
 
 describe('RecoveryStrikeGate', () => {
   it('matches the documented defaults', () => {
-    expect(RECOVERY_MAX_STRIKES).toBe(3)
+    expect(RECOVERY_MAX_STRIKES).toBe(12)
     expect(RECOVERY_STRIKE_TTL_MS).toBe(15 * 60_000)
   })
 
   it('admits up to maxStrikes consecutive failures, then stands down', () => {
     let now = 1_000
     const gate = new RecoveryStrikeGate({ now: () => now })
-    expect(gate.admit('s1')).toBe(true)
-    expect(gate.admit('s1')).toBe(true)
-    expect(gate.admit('s1')).toBe(true)
+    for (let i = 0; i < RECOVERY_MAX_STRIKES; i++) expect(gate.admit('s1')).toBe(true)
     expect(gate.admit('s1')).toBe(false)
     expect(gate.admit('s1')).toBe(false)
   })
@@ -24,23 +22,17 @@ describe('RecoveryStrikeGate', () => {
   it('tracks sessions independently', () => {
     let now = 1_000
     const gate = new RecoveryStrikeGate({ now: () => now })
-    expect(gate.admit('s1')).toBe(true)
-    expect(gate.admit('s1')).toBe(true)
-    expect(gate.admit('s1')).toBe(true)
+    for (let i = 0; i < RECOVERY_MAX_STRIKES; i++) expect(gate.admit('s1')).toBe(true)
     expect(gate.admit('s2')).toBe(true)
   })
 
   it('starts a fresh streak after the TTL expires', () => {
     let now = 1_000
     const gate = new RecoveryStrikeGate({ now: () => now })
-    expect(gate.admit('s1')).toBe(true)
-    expect(gate.admit('s1')).toBe(true)
-    expect(gate.admit('s1')).toBe(true)
+    for (let i = 0; i < RECOVERY_MAX_STRIKES; i++) expect(gate.admit('s1')).toBe(true)
     expect(gate.admit('s1')).toBe(false)
     now += RECOVERY_STRIKE_TTL_MS + 1
-    expect(gate.admit('s1')).toBe(true)
-    expect(gate.admit('s1')).toBe(true)
-    expect(gate.admit('s1')).toBe(true)
+    for (let i = 0; i < RECOVERY_MAX_STRIKES; i++) expect(gate.admit('s1')).toBe(true)
     expect(gate.admit('s1')).toBe(false)
   })
 
@@ -53,13 +45,10 @@ describe('RecoveryStrikeGate', () => {
     gate.clear('s1')
     expect(gate.admit('s1')).toBe(true)
   })
-
   it('reset clears every session', () => {
     let now = 1_000
     const gate = new RecoveryStrikeGate({ now: () => now })
-    gate.admit('s1')
-    gate.admit('s1')
-    gate.admit('s1')
+    for (let i = 0; i < RECOVERY_MAX_STRIKES; i++) gate.admit('s1')
     gate.reset()
     expect(gate.admit('s1')).toBe(true)
   })

@@ -12,7 +12,7 @@ export const AUTO_PARTICIPANT_CAP = 32
 export const AUTO_PARENT_MAX_DEPTH = 16
 export const AUTO_PROMPT_TEXT = 'continue'
 /** Consecutive limit failures per session before recovery stands down. */
-export const RECOVERY_MAX_STRIKES = 3
+export const RECOVERY_MAX_STRIKES = 12
 /** Strikes expire this long after the first failure of the streak. */
 export const RECOVERY_STRIKE_TTL_MS = 15 * 60_000
 export const READINESS_WAIT_MS = 15_000
