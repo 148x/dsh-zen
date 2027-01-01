@@ -27,7 +27,13 @@ License: MIT
 - `packages/zen-egress/tests` contains 11 unit spec files and
   `packages/llm-zen/tests` covers wire shaping, identity, classification,
   streaming, and catalog behavior. There are no recorded live WARP/Tor network
-  checks or real DSH composition integration tests.
+  checks or automated real DSH composition integration tests.
+- Manual DSH smoke check: DSH `0.4.1-alpha.1` with the `zen` profile loaded
+  the CI `dsh-zen-packages` artifact, composed `zen-egress`, `llm-zen`, and
+  `zen-client`, rendered the native `dsh-zen` settings section with all 21
+  fields, opened it from `/larp`, and listed `OpenCode Zen Free` and
+  `Kilo Free` in the model selector. No live provider completion or live
+  WARP/Tor tunnel was tested.
 - Documented gaps: `curl-impersonate` is pinned but not invoked by the current
   provider transport; `toolWaitMs` is exposed but not enforced; image inputs are
   not supported; the `shouldHandleLimit` provider/mode/host filter is wired into
@@ -35,9 +41,11 @@ License: MIT
   trace IP. Per-IP token accounting (`zenEgress.noteTokens`) is called once per
   successful stream with the parsed total or 0. See the root `README.md` for
   the full current status and provider warnings.
-- Verification status: CI run `53127409080` passed at commit `224fa8a` for the
-  egress test fixes; the final packaging/client/test pass is verified through
-  the same workflow. Live network behavior remains unverified.
+- Verification status: GitHub Actions verifies the workspace typecheck, build,
+  tests, and package pack/upload on pushes to `main`; install uses the
+  downloaded `dsh-zen-packages` artifact with profile `pnpm.overrides` for the
+  unpublished dependencies. Live provider network behavior and WARP/Tor exits
+  remain unverified.
 
 ## 1. Goal
 
@@ -548,21 +556,24 @@ third-party notices; implementation lands in the DSH working clone.
 - [ ] Implement recovery wave, DSH retry integration or invisible continue,
       wave limits, dedupe, and probe-session exclusion.
   - Recovery wave engine, `agent/request-finish` retry hook, and hidden
-    `continue` source are implemented. The `shouldHandleLimit` probe/purpose
-    helper exists in `detect.ts`; service-hook wiring is being completed in
-    parallel, and there is no DSH composition test.
+    `continue` source are implemented. `shouldHandleLimit` filters provider,
+    mode, and host in the service recovery hook. The manual DSH smoke check
+    covered settings and `/larp`; recovery has no automated DSH integration
+    test or live provider limit check.
 - [x] Implement optional identity and fingerprint rotation behind config.
   - Identity epochs shape OpenCode headers; fingerprint epochs advance, but the
     current transport still uses Node fetch headers.
 
 ### Phase 5: Diagnostics and DSH UX
 
-- [ ] Add DSH settings UI/CLI for mode, route preview, readiness, probe,
+- [x] Add DSH settings UI/CLI for mode, route preview, readiness, probe,
       rotate, stop/start, history, burned IPs, usage, and log.
   - Slash commands cover mode, status, route preview, probe, rotate, usage
     reset, burn, history, and diagnostics. Native settings live in
     `dsh-zen-client` under section id `dsh-zen`; `/larp` opens it via
-    `command/executed` and `settingsNavigation`.
+    `command/executed` and `settingsNavigation`. Manually verified in DSH
+    `0.4.1-alpha.1`; settings save and live tunnel commands are not covered by
+    automated DSH tests.
 - [x] Add safe diagnostics and error messages; redact secrets/content.
 - [ ] Add timeouts and provider timeout mapping.
   - Stream first-byte/idle timeouts are implemented; `toolWaitMs` is not
@@ -580,10 +591,12 @@ third-party notices; implementation lands in the DSH working clone.
 - [ ] Process-cleanup tests: no tunnel children left after DSH exits.
 - [ ] Live manual checks for real WARP and Tor exits.
 - [ ] Confirm other DSH traffic and other apps stay on normal connection.
-- [ ] Package plugin/bundle and document configuration and troubleshooting.
+- [x] Package plugin/bundle and document configuration and troubleshooting.
   - Bundle manifest/patch, client package, README, and notices are written.
-    Packaging is present; helper binaries are downloaded pinned at runtime rather
-    than unpublished workspace packages.
+    GitHub Actions packs and uploads the four tarballs as the
+    `dsh-zen-packages` artifact; the README documents the `pnpm.overrides`
+    install flow for the unpublished workspace dependencies. Helper binaries
+    are downloaded pinned at runtime.
 
 ## 7. Test plan
 
@@ -698,12 +711,16 @@ Manual checks:
 
 Verification notes:
 
-- Local runs are disallowed by the workspace policy; GitHub Actions runs
-  `pnpm install`, `pnpm typecheck`, `pnpm build`, and `pnpm test`. No live
-  WARP/Tor check is performed in CI.
+- Build and test run in GitHub Actions, not locally: `pnpm install`, `pnpm
+  typecheck`, `pnpm build`, and `pnpm test`. No live WARP/Tor check is
+  performed in CI.
 - GitHub Actions (`.github/workflows/ci.yml`) runs with Node 24 and pnpm
-  10.15.0: `pnpm install --no-frozen-lockfile`, then `pnpm typecheck`,
-  `pnpm build`, and `pnpm test`. Known baseline: CI run `53127409080` passed at
-  commit `224fa8a` for the egress test fixes.
+  10.15.0. It then packs each package from its own directory and uploads the
+  `dsh-zen-packages` artifact. Apply the same workflow on every push to verify
+  the current commit.
+- Local DSH smoke check used only the downloaded CI artifact, without a local
+  build or test run. It verified profile composition, native settings
+  rendering, `/larp` navigation, and provider catalog listing; it did not
+  verify a live provider completion or tunnel.
 - Swarm/model ledger: see [ledger.md](ledger.md). First-swarm outcomes are
   recorded there along with the finalized second-swarm outcomes.

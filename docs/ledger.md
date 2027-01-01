@@ -31,11 +31,14 @@ First-swarm agents used model DeepSeek V4.1 Flash 1214 Free
 ## Notes
 
 - Known baseline: CI run `53127409080` passed at commit `224fa8a` for the
-  egress test fixes. The final tree is verified by the same GitHub Actions
-  workflow.
+  egress test fixes. Each later push is verified by the same GitHub Actions
+  workflow, including packing and uploading the `dsh-zen-packages` artifact.
 - The shared workspace shows concurrent edits from second-swarm agents. This
   ledger records workstream status only and does not claim concurrent edits as
   completed by the docs subagent.
-- Live WARP/Tor network behavior and real DSH composition checks remain
-  unverified. See [project.md](project.md) and [mapping.md](mapping.md) for the
-  implementation snapshot and remaining gaps.
+- Manual DSH `0.4.1-alpha.1` smoke check loaded the CI artifact and verified
+  profile composition, the native settings section, `/larp`, and provider
+  entries in the model selector. Live provider completions, automated DSH
+  integration tests, and live WARP/Tor network behavior remain unverified. See
+  [project.md](project.md) and [mapping.md](mapping.md) for the implementation
+  snapshot and remaining gaps.

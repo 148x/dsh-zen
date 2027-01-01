@@ -28,10 +28,15 @@ and `dsh-zen-client` first.
 
 ## Usage
 
-From this workspace checkout:
+Install the four tarballs from the `dsh-zen-packages` GitHub Actions artifact
+with the profile `pnpm.overrides` steps in the repository
+[README](../../README.md#-download). A workspace checkout cannot be added
+directly with `dsh plugin add` because the packed bundle references
+unpublished package versions.
 
 ```sh
-dsh plugin --profile zen add ./packages/dsh-zen
+ARTIFACTS="$HOME/.local/share/dsh-zen/packages"
+dsh plugin --profile zen add "$ARTIFACTS/dsh-zen-0.1.0.tgz"
 dsh --profile zen --dump-config
 dsh --profile zen
 ```

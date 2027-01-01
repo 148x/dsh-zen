@@ -41,9 +41,12 @@ Living map of DSH seams and LarpCode references for the workstreams in
 - Gaps recorded in the root README: `curl-impersonate` is pinned but not
   invoked; `toolWaitMs` is not enforced; Tor verification falls back to a
   Cloudflare trace IP.
-- Verification: CI run `53127409080` passed at commit `224fa8a` for egress
-  tests; the final packaging/client/test pass runs through the same workflow.
-  Live network verification remains pending.
+- Verification: GitHub Actions verifies typecheck, build, tests, and packed
+  artifacts for the current commit. A manual DSH `0.4.1-alpha.1` smoke check
+  loaded the CI `dsh-zen-packages` artifact and verified profile composition,
+  the native `dsh-zen` settings section, `/larp`, and the `OpenCode Zen Free`
+  and `Kilo Free` model selector entries. Live provider and tunnel network
+  verification remains pending.
 
 ## M1: DSH LLM provider and plugin composition
 

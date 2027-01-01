@@ -8,7 +8,7 @@ DSH plugin bundle for OpenCode Zen free models and Kilo Free, with Direct, WARP,
 [![CI](https://img.shields.io/github/actions/workflow/status/148x/dsh-zen/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/148x/dsh-zen/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2EA44F?style=flat-square)](./LICENSE)
 [![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D0.4.1--alpha.1-1F2328?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
-[![Node](https://img.shields.io/badge/node-%3E%3D22.18.0-339933?style=flat-square&logo=node.js&logoColor=white)](#-build-from-source)
+[![Node](https://img.shields.io/badge/node-24.22%2B%20%7C%2026.13%2B-339933?style=flat-square&logo=node.js&logoColor=white)](#-download)
 [![Providers](https://img.shields.io/badge/providers-OpenCode%20Zen%20%7C%20Kilo%20Free-0078D4?style=flat-square)](#-first-launch)
 
 [📥 Download](#-download) · [🧰 Features](#-features) · [💻 Command line](#-command-line) · [🔨 Build from source](#-build-from-source) · [💬 Community](#-community)
@@ -38,14 +38,14 @@ before enabling WARP, Tor, or automatic rotation.
 ## 📥 Download
 
 dsh-zen ships as a **DSH plugin bundle**, not a standalone desktop app or CLI.
-It is currently installed from a workspace checkout; the four workspace
-packages are not yet published to a package registry.
+The four workspace packages are not yet published to a package registry.
+Install the tarballs produced by GitHub Actions for a verified `main` commit.
 
 | Platform | Direct | WARP | Tor | How to install |
 | --- | :---: | :---: | :---: | --- |
-| 🐧 Linux x64 / ARM64 | ✅ | ✅ | ✅ | DSH bundle from checkout |
-| 🍎 macOS x64 / ARM64 | ✅ | ✅ | ✅ | DSH bundle from checkout |
-| 🪟 Windows x64 | ✅ | ✅ | ✅ | DSH bundle from checkout |
+| 🐧 Linux x64 / ARM64 | ✅ | ✅ | ✅ | DSH bundle from CI artifact |
+| 🍎 macOS x64 / ARM64 | ✅ | ✅ | ✅ | DSH bundle from CI artifact |
+| 🪟 Windows x64 | ✅ | ✅ | ✅ | DSH bundle from CI artifact |
 | 🪟 Windows ARM64 | ✅ | — | — | Direct only with pinned assets |
 
 - **Direct** uses the normal DSH connection.
@@ -55,31 +55,67 @@ packages are not yet published to a package registry.
 - **Windows ARM64** has no `usque`, `wireproxy`, `wgcf`, or Tor Expert Bundle
   asset in the current manifest. Use Direct there.
 
-### 💻 Install from a checkout
+### 💻 Install from GitHub Actions artifacts
 
 Requirements:
 
-- Node.js `>=22.18.0` (CI runs on Node 24).
-- pnpm `10.15.0`.
-- A DSH installation matching the workspace peer ranges (DSH
-  `0.4.1-alpha.1` contracts in the current manifests).
+- DeepSeek Harness CLI `0.4.1-alpha.1` or a compatible peer range. DSH
+  `0.4.1-alpha.1` requires Node.js `^24.22.3 || >=26.13.1`; CI builds on Node
+  24.
+- pnpm `10.15.0` on `PATH` for `dsh plugin`.
+- A successful `CI` run whose `dsh-zen-packages` artifact contains the four
+  tarballs.
 
-Build the workspace and add the bundle to a DSH profile:
+The workflow packs each workspace package from its own directory and uploads
+`dsh-zen-0.1.0.tgz`, `dsh-zen-egress-0.1.0.tgz`, `dsh-zen-llm-0.1.0.tgz`, and
+`dsh-zen-client-0.1.0.tgz`. Download the artifact, for example with GitHub CLI:
 
 ```bash
-git clone https://github.com/148x/dsh-zen.git
-cd dsh-zen
-pnpm install
-pnpm typecheck
-pnpm build
-dsh plugin --profile zen add ./packages/dsh-zen
-dsh --profile zen
+ARTIFACTS="$HOME/.local/share/dsh-zen/packages"
+RUN_ID=$(gh run list --repo 148x/dsh-zen --workflow ci.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run download "$RUN_ID" --repo 148x/dsh-zen --name dsh-zen-packages --dir "$ARTIFACTS"
+ls "$ARTIFACTS"
 ```
 
-Check the composed profile before launching:
+Initialize a `zen` profile from the stock `web` template. Run this only on the
+first install: `--from-default-profile` replaces an existing profile.
 
 ```bash
-dsh --profile zen --dump-config
+dsh --profile zen --from-default-profile web --dump-config >/dev/null
+```
+
+The packed bundle depends on exact `0.1.0` versions of the three unpublished
+workspace packages. Point `pnpm.overrides` in the profile at the matching
+artifact tarballs before adding the bundle. If `DSH_HOME` is set, use
+`$DSH_HOME/profiles/zen` instead of `$HOME/.dsh/profiles/zen`.
+
+```bash
+PROFILE="$HOME/.dsh/profiles/zen"
+node --input-type=commonjs - "$PROFILE/package.json" "$ARTIFACTS" <<'NODE'
+const fs = require('node:fs')
+const path = require('node:path')
+const [file, artifacts] = process.argv.slice(2)
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'))
+pkg.pnpm = {
+  ...pkg.pnpm,
+  overrides: {
+    ...pkg.pnpm?.overrides,
+    'dsh-zen-client': `file:${path.resolve(artifacts, 'dsh-zen-client-0.1.0.tgz')}`,
+    'dsh-zen-egress': `file:${path.resolve(artifacts, 'dsh-zen-egress-0.1.0.tgz')}`,
+    'dsh-zen-llm': `file:${path.resolve(artifacts, 'dsh-zen-llm-0.1.0.tgz')}`,
+  },
+}
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`)
+NODE
+
+dsh plugin --profile zen add "$ARTIFACTS/dsh-zen-0.1.0.tgz"
+```
+
+Check the composed profile and launch DSH:
+
+```bash
+dsh --profile zen --dump-config | grep -E 'id: (zen-egress|llm-zen|zen-client)'
+dsh --profile zen
 ```
 
 The bundle inserts three rows:
@@ -107,11 +143,13 @@ example:
 ```
 
 > [!WARNING]
-> dsh-zen is not yet published to a registry. The `dsh-zen` bundle depends on
-> `dsh-zen-egress`, `dsh-zen-llm`, and `dsh-zen-client` through `workspace:*`
-> ranges. A registry install will require publishing those packages first.
-> Run the commands above only from a trusted checkout. Helper downloads are
-> pinned and SHA-256 verified, but the workspace build is not code-signed.
+> dsh-zen is not yet published to a registry. After `pnpm pack`, the `dsh-zen`
+> bundle depends on `dsh-zen-egress`, `dsh-zen-llm`, and `dsh-zen-client` at
+> exact `0.1.0` versions, so `dsh plugin add` fails with
+> `ERR_PNPM_FETCH_404 GET https://registry.npmjs.org/dsh-zen-client` unless
+> the profile `pnpm.overrides` entries point at the artifact tarballs. Install
+> artifacts only from this repository's trusted CI workflow. Helper downloads
+> are pinned and SHA-256 verified, but the plugin tarballs are not code-signed.
 
 > [!TIP]
 > 🏹 **Standalone packages:** use the `dsh-zen` bundle for normal installs.
@@ -121,17 +159,23 @@ example:
 
 ## 🔄 Updates
 
-- **Workspace install** — update the checkout, rebuild, and restart DSH:
+- **CI artifact update** — download a newer `dsh-zen-packages` artifact. If the
+  artifact directory stays the same, reinstall the bundle; if the path
+  changes, rerun the profile `pnpm.overrides` update first:
 
   ```bash
-  git pull
-  pnpm install
-  pnpm build
+  ARTIFACTS="$HOME/.local/share/dsh-zen/packages"
+  dsh plugin --profile zen add "$ARTIFACTS/dsh-zen-0.1.0.tgz"
   ```
 
-  Reinstall the bundle with `dsh plugin --profile zen add ./packages/dsh-zen`
-  after dependency or manifest changes. Rotation history, burned IPs, usage
-  records, and helper binaries under `$DSH_HOME/data/zen/egress` are kept.
+  Restart DSH after updating. Rotation history, burned IPs, usage records, and
+  helper binaries under `$DSH_HOME/data/zen/egress` are kept.
+
+- **Workspace development** — build and test from source with `pnpm install`,
+  `pnpm typecheck`, `pnpm build`, and `pnpm test`. CI runs the same checks and
+  produces the installable artifact. Do not add a workspace checkout path
+  directly with `dsh plugin add`; the packed bundle references unpublished
+  registry versions.
 
 - **No release feed yet** — there is no built-in updater or published release
   channel. GitHub Actions verifies the repository on pushes and pull requests.
@@ -264,8 +308,13 @@ to another WARP protocol. Plain HTTP destinations under WARP fail closed.
 - **No live WARP or Tor validation is recorded in CI or tests.** Unit tests
   cover routing, gateway behavior, transport, verification, detection,
   identity, persistence, readiness, recovery, diagnostics, and the
-  `llm-zen` wire/catalog layer. There are no real DSH composition integration
-  tests.
+  `llm-zen` wire/catalog layer. There are no automated real DSH composition
+  integration tests.
+- **Manual DSH smoke check:** DSH `0.4.1-alpha.1` with the `zen` profile
+  loaded one CI artifact and composed `zen-egress`, `llm-zen`, and
+  `zen-client`. The native settings section rendered all 21 fields, `/larp`
+  opened that section, and the model selector listed `OpenCode Zen Free` and
+  `Kilo Free`. No live provider completion or live WARP/Tor tunnel is recorded.
 - **Tor verification fallback:** Tor readiness checks `check.torproject.org`
   first but falls back to a Cloudflare trace IP if that check fails. The
   fallback confirms an exit IP, not `IsTor: true`.
@@ -277,9 +326,9 @@ to another WARP protocol. Plain HTTP destinations under WARP fail closed.
 - **At-most-one-concurrent-request is a documented contract, not enforced.**
   The adapter and gateway do not currently provide an explicit concurrency
   queue or semaphore.
-- **Unpublished registry packages:** install from a workspace checkout until
-  `dsh-zen-egress`, `dsh-zen-llm`, `dsh-zen-client`, and `dsh-zen` are
-  published.
+- **Unpublished registry packages:** install the CI-produced tarballs with the
+  profile `pnpm.overrides` flow above until `dsh-zen-egress`, `dsh-zen-llm`,
+  `dsh-zen-client`, and `dsh-zen` are published.
 - **Windows ARM64:** no pinned WARP or Tor helper assets; Direct only.
 
 ## 💻 Command line
@@ -364,7 +413,8 @@ and tunnel state also live under this data directory.
 
 ## 🔨 Build from source
 
-You need Node.js `>=22.18.0` and pnpm `10.15.0`.
+You need Node.js `^24.22.3 || >=26.13.1` for DSH `0.4.1-alpha.1` (CI builds
+on Node 24) and pnpm `10.15.0`.
 
 ```bash
 pnpm install
@@ -385,9 +435,10 @@ pnpm exec vitest run packages/llm-zen/tests
 
 GitHub Actions runs `pnpm install --no-frozen-lockfile`, `pnpm typecheck`,
 `pnpm build`, and `pnpm test` on Node 24 with pnpm 10.15.0 for pushes, pull
-requests, and manual runs (`.github/workflows/ci.yml`). The latest verified
-CI run passed at commit `4b0e2d8` for the workspace typecheck, build, and
-unit tests.
+requests, and manual runs (`.github/workflows/ci.yml`). It then packs each
+package from its own directory and uploads the four tarballs as the
+`dsh-zen-packages` artifact. See the CI badge or Actions page for the latest
+result.
 
 The four packages are:
 
