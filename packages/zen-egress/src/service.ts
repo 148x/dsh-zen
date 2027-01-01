@@ -10,7 +10,7 @@ import type { RequestFinishAction, RequestFinishPayload } from '@deepseek-ai/dsh
 import { EgressGateway } from './gateway.js'
 import type { GatewayRoute } from './gateway.js'
 import { EgressHistoryStore, RotationLimiter, resolveEgressDataDir } from './persistence.js'
-import { RecoveryWaveEngine } from './recovery.js'
+import { RecoveryWaveEngine, RecoveryStrikeGate } from './recovery.js'
 import { detectFreeUsageLimit, shouldHandleLimit } from './detect.js'
 import { findDependency } from './deps.js'
 import { decideRoute, parseTarget, resolveRouteProxy } from './router.js'
@@ -117,6 +117,7 @@ export class EgressService extends Service {
   private watchdogFailures = 0
   private watchdogBusy = false
   private recovery: RecoveryWaveEngine
+  private readonly strikeGate = new RecoveryStrikeGate()
   private identityEpoch = 0
   private fingerprintEpoch = 0
   private disposed = false
@@ -987,6 +988,7 @@ export class EgressService extends Service {
   async resetUsage(): Promise<void> {
     await this.history.resetUsage()
     this.recovery.reset()
+    this.strikeGate.reset()
     if (!this.disposed) this.patch({ ipUsage: [] })
   }
 
@@ -1125,7 +1127,11 @@ export class EgressService extends Service {
     payload: RequestFinishPayload,
     next: () => Promise<RequestFinishAction>,
   ): Promise<RequestFinishAction> {
-    if (payload.reason.kind !== 'error') return next()
+    if (payload.reason.kind !== 'error') {
+      // A success proves the current route works again; clear the streak.
+      if (payload.agent) this.strikeGate.clear(String(payload.agent.session.id))
+      return next()
+    }
     if (payload.signal.aborted) return next()
     const provider = payload.config.provider
     if (provider !== 'opencode-zen' && provider !== 'kilo-free') return next()
@@ -1148,6 +1154,7 @@ export class EgressService extends Service {
     if (mode === 'direct') {
       if (!detection.limit) return next()
       if (!this.config.autoReset.get() || !this.config.autoSwitch.get()) return next()
+      if (payload.agent && !this.strikeGate.admit(String(payload.agent.session.id))) return next()
       const switched = await this.tryAutoSwitchFromDirect()
       if (payload.signal.aborted || this.disposed) return next()
       return switched ? { kind: 'retry' } : next()
@@ -1161,6 +1168,8 @@ export class EgressService extends Service {
     if (snap.phase !== 'ready' && snap.phase !== 'active') return next()
     if (!isRotationMode(mode)) return next()
     const agent = payload.agent
+    // Stand down when this session keeps failing despite fresh exits.
+    if (agent && !this.strikeGate.admit(String(agent.session.id))) return next()
     const depth = agent.session.header.delegationDepth
       ?? (agent.session.header.parentSession !== undefined ? 1 : 0)
     const result = await this.recovery.handle({

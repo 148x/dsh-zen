@@ -11,6 +11,10 @@ export const AUTO_SETTLE_POLL_MS = 100
 export const AUTO_PARTICIPANT_CAP = 32
 export const AUTO_PARENT_MAX_DEPTH = 16
 export const AUTO_PROMPT_TEXT = 'continue'
+/** Consecutive limit failures per session before recovery stands down. */
+export const RECOVERY_MAX_STRIKES = 3
+/** Strikes expire this long after the first failure of the streak. */
+export const RECOVERY_STRIKE_TTL_MS = 15 * 60_000
 export const READINESS_WAIT_MS = 15_000
 export const READINESS_POLL_MS = 250
 export const TURN_LATCH_MS = 10 * 60_000
@@ -52,6 +56,52 @@ export interface RecoveryParticipant {
 
 export interface RotationDriver {
   rotate(mode: RotationMode): Promise<RotationOutcome>
+}
+
+export interface RecoveryStrikeOptions {
+  readonly maxStrikes?: number
+  readonly ttlMs?: number
+  readonly now?: () => number
+}
+
+/**
+ * Per-session consecutive-failure gate. When one session keeps hitting the same
+ * free-pool limit despite fresh exit IPs, further waves cannot help (the limit
+ * is time- or account-scoped, not exit-IP-scoped), so admission stops until the
+ * TTL expires or a successful request clears the streak.
+ */
+export class RecoveryStrikeGate {
+  private readonly strikes = new Map<string, { count: number; startedAt: number }>()
+  private readonly maxStrikes: number
+  private readonly ttlMs: number
+  private readonly now: () => number
+
+  constructor(options: RecoveryStrikeOptions = {}) {
+    this.maxStrikes = Math.max(1, options.maxStrikes ?? RECOVERY_MAX_STRIKES)
+    this.ttlMs = Math.max(1, options.ttlMs ?? RECOVERY_STRIKE_TTL_MS)
+    this.now = options.now ?? Date.now
+  }
+
+  /** Record one limit failure for the session; true when a recovery wave may proceed. */
+  admit(sessionId: string): boolean {
+    const now = this.now()
+    let entry = this.strikes.get(sessionId)
+    if (entry === undefined || now - entry.startedAt > this.ttlMs) {
+      entry = { count: 0, startedAt: now }
+      this.strikes.set(sessionId, entry)
+    }
+    entry.count += 1
+    return entry.count <= this.maxStrikes
+  }
+
+  /** A request finished successfully; the current route works again. */
+  clear(sessionId: string): void {
+    this.strikes.delete(sessionId)
+  }
+
+  reset(): void {
+    this.strikes.clear()
+  }
 }
 
 export interface RecoveryWaveInput {
