@@ -273,7 +273,7 @@ export class EgressGateway {
         clearTimeout(timer)
         res.writeHead(upstream.statusCode, copyHeaders(upstream.headers))
         const status = upstream.statusCode
-        this.streamIncoming(upstream, res, () => finishLog(status))
+        this.streamIncoming(upstream.stream, res, () => finishLog(status))
       } else if (route.proxyUrl) {
         const upstream = await proxyHttpRequest(route.proxyUrl, target, {
           method,
