@@ -797,28 +797,30 @@ export class EgressService extends Service {
     return this.snapshot
   }
 
-  /** curl-impersonate backs the fallback TLS path for managed hosts. */
+  /** Managed-host TLS transports: bun sidecar first, curl-impersonate fallback. */
   private async ensureImpersonate(): Promise<void> {
     if (!this.config.impersonateTls.get()) return
-    if (findDependency('impersonate', this.dataDir)) return
-    try {
-      const result = await ensureDependency('impersonate', { root: this.dataDir, timeoutMs: 60_000 })
-      this.logDebug(`impersonate install ok=${result.ok} ${result.ok ? result.path : result.error}`)
-      if (!result.ok) {
-        this.ctx.logger.warn(`dsh-zen: curl-impersonate unavailable: ${result.error}; managed requests keep the plain TLS path.`)
+    if (!findDependency('impersonate', this.dataDir)) {
+      try {
+        const result = await ensureDependency('impersonate', { root: this.dataDir, timeoutMs: 60_000 })
+        this.logDebug(`impersonate install ok=${result.ok} ${result.ok ? result.path : result.error}`)
+        if (!result.ok) {
+          this.ctx.logger.warn(`dsh-zen: curl-impersonate unavailable: ${result.error}; managed requests keep the plain TLS path.`)
+        }
+      } catch (error) {
+        this.ctx.logger.warn(`dsh-zen: curl-impersonate install failed: ${errorText(error)}; managed requests keep the plain TLS path.`)
       }
-    } catch (error) {
-      this.ctx.logger.warn(`dsh-zen: curl-impersonate install failed: ${errorText(error)}; managed requests keep the plain TLS path.`)
     }
-    if (findDependency('bun', this.dataDir)) return
-    try {
-      const result = await ensureDependency('bun', { root: this.dataDir, timeoutMs: 120_000 })
-      this.logDebug(`bun install ok=${result.ok} ${result.ok ? result.path : result.error}`)
-      if (!result.ok) {
-        this.ctx.logger.warn(`dsh-zen: bun unavailable: ${result.error}; falling back to curl-impersonate TLS.`)
+    if (!findDependency('bun', this.dataDir)) {
+      try {
+        const result = await ensureDependency('bun', { root: this.dataDir, timeoutMs: 120_000 })
+        this.logDebug(`bun install ok=${result.ok} ${result.ok ? result.path : result.error}`)
+        if (!result.ok) {
+          this.ctx.logger.warn(`dsh-zen: bun unavailable: ${result.error}; falling back to curl-impersonate TLS.`)
+        }
+      } catch (error) {
+        this.ctx.logger.warn(`dsh-zen: bun install failed: ${errorText(error)}; falling back to curl-impersonate TLS.`)
       }
-    } catch (error) {
-      this.ctx.logger.warn(`dsh-zen: bun install failed: ${errorText(error)}; falling back to curl-impersonate TLS.`)
     }
   }
 
