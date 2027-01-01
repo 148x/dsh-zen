@@ -329,7 +329,11 @@ export class EgressGateway {
     }
   }
 
-  private streamIncoming(upstream: IncomingMessage, res: ServerResponse, done: () => void): void {
+  private streamIncoming(
+    upstream: Readable & { statusCode?: number; headers: http.IncomingHttpHeaders; complete?: boolean },
+    res: ServerResponse,
+    done: () => void,
+  ): void {
     let ended = false
     const finish = (): void => {
       if (ended) return

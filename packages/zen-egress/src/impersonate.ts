@@ -1,6 +1,5 @@
 /** Managed curl-impersonate transport: browser-grade TLS for managed hosts. */
 import { spawn, type ChildProcess } from 'node:child_process'
-import http from 'node:http'
 import { PassThrough } from 'node:stream'
 import { withoutProxyEnv } from './env.js'
 import { TunnelError } from './types.js'
@@ -23,7 +22,13 @@ export interface ImpersonateRequestOptions {
 export interface ImpersonateResponse {
   readonly statusCode: number
   readonly headers: Record<string, string>
-  readonly stream: http.IncomingMessage
+  readonly stream: ImpersonateStream
+}
+
+export type ImpersonateStream = PassThrough & {
+  statusCode: number
+  headers: Record<string, string>
+  complete: boolean
 }
 
 /**
@@ -73,7 +78,7 @@ export async function impersonateHttpRequest(options: ImpersonateRequestOptions)
     if (stderr.length < 8_000) stderr += chunk
   })
 
-  const headerDone = new Promise<http.IncomingMessage>((resolve, reject) => {
+  const headerDone = new Promise<ImpersonateStream>((resolve, reject) => {
     let buffer = Buffer.alloc(0)
     let resolvedHeaderBlock = false
     const fail = (error: TunnelError): void => {
@@ -100,10 +105,11 @@ export async function impersonateHttpRequest(options: ImpersonateRequestOptions)
       }
       resolvedHeaderBlock = true
       options.signal?.removeEventListener('abort', aborted)
-      const stream = new PassThrough() as http.IncomingMessage
-      ;(stream as unknown as { statusCode: number }).statusCode = parsed.statusCode
-      ;(stream as unknown as { headers: Record<string, string> }).headers = parsed.headers
-      ;(stream as unknown as { complete: boolean }).complete = false
+      const stream: ImpersonateStream = Object.assign(new PassThrough(), {
+        statusCode: parsed.statusCode,
+        headers: parsed.headers,
+        complete: false,
+      })
       if (split.bodyStart < buffer.length) stream.write(buffer.subarray(split.bodyStart))
       child.stdout?.removeAllListeners()
       child.stdout?.pipe(stream)
@@ -114,8 +120,8 @@ export async function impersonateHttpRequest(options: ImpersonateRequestOptions)
   const stream = await headerDone
   child.stderr = null
   return {
-    statusCode: (stream as unknown as { statusCode: number }).statusCode,
-    headers: (stream as unknown as { headers: Record<string, string> }).headers,
+    statusCode: stream.statusCode,
+    headers: stream.headers,
     stream,
   }
 }
