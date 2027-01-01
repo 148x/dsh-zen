@@ -127,6 +127,7 @@ export class EgressService extends Service {
   private readonly strikeGate = new RecoveryStrikeGate()
   private identityEpoch = 0
   private fingerprintEpoch = 0
+  private readonly impersonateBootNonce = randomBytes(8).toString('hex')
   private disposed = false
   private started = false
   private directRefreshInFlight: Promise<void> | undefined
@@ -144,6 +145,7 @@ export class EgressService extends Service {
       onRequest: (entry) => this.recordRequest(entry),
       forwardTimeoutMs: Math.max(1_000, this.config.streamFirstByteMs.get()),
       impersonate: () => this.config.impersonateTls.get() ? findDependency('impersonate', this.dataDir) : undefined,
+      impersonateSeed: () => `${this.fingerprintEpoch}:${this.impersonateBootNonce}`,
       debugLog: line => this.logDebug(line),
     })
     this.recovery = this.makeRecovery()
@@ -989,6 +991,7 @@ export class EgressService extends Service {
     ) {
       const verdict = await this.poolGateCheck()
       this.logDebug(`rotate ${targetMode} ${outcome.ipBefore ?? '-'} -> ${outcome.ipAfter ?? '-'} pool=${verdict} budget=${poolAttempts}`)
+      this.patch({ exitHealth: verdict === 'pass' ? 'ok' : verdict === 'limited' ? 'limited' : 'unknown' })
       if (verdict === 'limited') {
         if (outcome.ipAfter) await this.burnIp(outcome.ipAfter, 'free-usage-limit')
         this.ctx.logger.info(`dsh-zen: rotated exit ${outcome.ipAfter ?? 'unknown'} still hits the free-pool gate; rotating again.`)
@@ -1242,6 +1245,7 @@ export class EgressService extends Service {
       detection = { limit: true, reason: 'adapter-free-limit' }
     }
     this.logDebug(`request-finish provider=${provider} status=${status} code=${failure.code ?? '-'} limit=${detection.limit} reason=${detection.reason} mode=${this.snapshot.mode} msg=${failure.message.slice(0, 120)}`)
+    if (detection.limit && this.snapshot.exitIp) this.patch({ exitHealth: 'limited' })
     const snap = this.snapshot
     const mode = snap.mode
     // Direct mode has no tunnel to rotate. When auto-reset and auto-switch are

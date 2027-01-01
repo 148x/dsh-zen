@@ -156,23 +156,29 @@ export function identityFor(
   const fingerprintEpoch = settings.fingerprintRotation ? egress.fingerprintRotationEpoch : 0
   const seed = `${rawSession}\u0000${identityEpoch}\u0000${fingerprintEpoch}`
   const sessionId = openCodeSessionId(seed)
-  const affinity = `ses_${shortHash(`${seed}\u0000affinity`).toString('hex')}`.slice(0, 68)
-  const cacheKey = /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity
+  // Every grouping header must carry the official id shape. opencode.ai's free
+  // gateway rejects ses_<64 hex> ids with a synthetic FreeUsageLimitError, so a
+  // bare sha256 hex blob in an affinity header burns every request it touches.
+  // Parent ids are minted too: DSH session ids are not ses_-shaped.
+  const affinity = openCodeSessionId(`${seed}\u0000affinity`)
+  const cacheKey = openCodeSessionId(`${seed}\u0000cache`)
   const wireOptions = options as IdentityOptions
   const project = optionalString(wireOptions.projectID) ?? optionalString(wireOptions.projectId)
   const parent = optionalString(wireOptions.parentSessionId) ?? optionalString(wireOptions.parentID)
+  const parentIdentity = parent === undefined ? undefined : openCodeSessionId(`${seed}\u0000parent\u0000${parent}`)
   const headers: Record<string, string> = {
     'x-opencode-session-id': sessionId,
-    ...(parent !== undefined ? {
-      'x-opencode-parent-session-id': parent,
-      'x-parent-session-id': parent,
+    ...(parentIdentity !== undefined ? {
+      'x-opencode-parent-session-id': parentIdentity,
+      'x-parent-session-id': parentIdentity,
     } : {}),
     'x-session-affinity': affinity,
     // Exact LarpCode casing. Fetch Headers and HTTP/1 lower-case field names on the
     // wire, so `new Headers(...).get('x-session-id')` and the raw record key both work.
     'X-Session-Id': affinity,
     'x-opencode-session': affinity,
-    'x-opencode-client': 'opencode',
+    // Stock OpenCode CLI artifact value; the gateway validates the client label.
+    'x-opencode-client': 'cli',
     ...(project !== undefined ? { 'x-opencode-project': project } : {}),
   }
   return { sessionId, affinity, cacheKey, headers }

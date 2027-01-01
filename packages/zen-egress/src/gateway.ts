@@ -34,6 +34,8 @@ export interface GatewayOptions {
   readonly maxBodyBytes?: number
   /** Resolves the managed curl-impersonate binary, or undefined when unavailable. */
   readonly impersonate?: () => string | undefined
+  /** Profile seed for the impersonation pick; changes on identity rotation. */
+  readonly impersonateSeed?: () => string | undefined
   /** Debug sink for transport-level decisions. */
   readonly debugLog?: (line: string) => void
 }
@@ -271,6 +273,7 @@ export class EgressGateway {
           proxyUrl: route.proxyUrl,
           signal: abort.signal,
           connectTimeoutMs: Math.min(forwardTimeoutMs, 30_000),
+          ...(this.options.impersonateSeed ? { profileSeed: this.options.impersonateSeed() ?? target } : {}),
           ...(this.options.debugLog ? { log: line => this.options.debugLog!(`impersonate ${line}`) } : {}),
         })
         clearTimeout(timer)
@@ -284,6 +287,9 @@ export class EgressGateway {
           ...(bodyAllowed && body.length > 0 ? { body } : {}),
           signal: abort.signal,
           timeoutMs: forwardTimeoutMs,
+          // Per-session circuit isolation on the Tor bridge: each DSH session
+          // (including spawned agents) gets its own circuit and exit IP.
+          ...(sessionId !== undefined ? { sessionTag: sessionId } : {}),
         })
         clearTimeout(timer)
         res.writeHead(upstream.statusCode ?? 502, copyHeaders(upstream.headers))

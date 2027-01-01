@@ -6,7 +6,16 @@ import { withoutProxyEnv } from './env.js'
 import { TunnelError } from './types.js'
 
 /** Modern Chrome client hello; a target present in the pinned curl-impersonate build. */
-export const IMPERSONATE_TARGET = 'chrome151'
+export const IMPERSONATE_TARGET = 'chrome131'
+
+/** Desktop profile pool; the seed picks one and holds it until the seed changes. */
+const PROFILE_POOL = ['chrome131', 'chrome136', 'chrome133a', 'firefox133', 'firefox135', 'safari180', 'edge101'] as const
+
+export function pickImpersonateProfile(seed: string): string {
+  let h = 0
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) | 0
+  return PROFILE_POOL[Math.abs(h) % PROFILE_POOL.length]!
+}
 
 export interface ImpersonateRequestOptions {
   readonly binary: string
@@ -16,6 +25,8 @@ export interface ImpersonateRequestOptions {
   readonly body?: Buffer
   readonly proxyUrl?: string
   readonly impersonateTarget?: string
+  /** Seeds the profile pick; changes across rotations like LarpCode's nonce. */
+  readonly profileSeed?: string
   readonly connectTimeoutMs?: number
   readonly signal?: AbortSignal
   /** Debug sink; every transport decision and response metric lands here. */
@@ -41,16 +52,25 @@ export type ImpersonateStream = PassThrough & {
  * a plain local HTTP CONNECT into the tunnel bridge.
  */
 export async function impersonateHttpRequest(options: ImpersonateRequestOptions): Promise<ImpersonateResponse> {
+  const profile = pickImpersonateProfile(options.profileSeed ?? options.target)
   const args = [
     '-sS', '--no-buffer', '-i',
-    '--impersonate', options.impersonateTarget ?? IMPERSONATE_TARGET,
+    '--impersonate', profile,
     '--connect-timeout', String(Math.max(1, Math.round((options.connectTimeoutMs ?? 30_000) / 1000))),
+    // curl emits the proxy's own CONNECT block before the response; without
+    // suppression the parser used to read it as the response head.
+    '--suppress-connect-headers',
+    // curl-impersonate advertises Chrome's Accept-Encoding in the ClientHello;
+    // --compressed decodes on our side so stdout stays parseable SSE.
+    '--compressed',
   ]
   if (options.proxyUrl) args.push('--proxy', options.proxyUrl)
   if (options.method !== 'GET' && options.method !== 'HEAD') args.push('-X', options.method)
   for (const [name, value] of Object.entries(options.headers)) {
     const lower = name.toLowerCase()
     if (lower === 'host' || lower === 'content-length' || lower === 'transfer-encoding') continue
+    // curl picks the browser-matching Accept-Encoding; forcing identity breaks it.
+    if (lower === 'accept-encoding') continue
     args.push('-H', `${name}: ${value}`)
   }
   if (options.body && options.body.length > 0) args.push('--data-binary', '@-')
@@ -65,7 +85,7 @@ export async function impersonateHttpRequest(options: ImpersonateRequestOptions)
   } catch (error) {
     throw new TunnelError('IMPERSONATE', `Could not start curl-impersonate: ${error instanceof Error ? error.message : String(error)}`)
   }
-  options.log?.(`spawn target=${options.target} method=${options.method} proxy=${options.proxyUrl !== undefined} body=${options.body?.length ?? 0}B impersonate=${options.impersonateTarget ?? IMPERSONATE_TARGET}`)
+  options.log?.(`spawn target=${options.target} method=${options.method} proxy=${options.proxyUrl !== undefined} body=${options.body?.length ?? 0}B profile=${profile}`)
   const aborted = (): void => { child.kill('SIGKILL') }
   options.signal?.addEventListener('abort', aborted, { once: true })
   if (options.signal?.aborted) aborted()
@@ -198,7 +218,10 @@ export function parseHeaderBlock(text: string): { statusCode: number; headers: h
     if (headers[name] === undefined) headers[name] = value
   }
   if (status < 100) return undefined
-  // Node re-encodes the body we forward; a stale length or TE breaks the write.
+  // Node re-encodes the body we forward; stale length/TE/encoding breaks the write.
   delete headers['transfer-encoding']
+  delete headers['content-encoding']
+  delete headers['content-length']
+  delete headers['connection']
   return { statusCode: status, headers }
 }

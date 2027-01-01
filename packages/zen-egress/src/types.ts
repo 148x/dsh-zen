@@ -87,6 +87,8 @@ export interface EgressSnapshot {
   readonly verifiedAt?: number
   readonly activeAt?: number
   readonly rotatedAt?: number
+  /** Whether the current exit passes the provider free-pool gate. */
+  readonly exitHealth?: 'ok' | 'limited' | 'unknown'
   readonly lastRotation?: {
     readonly status: string
     readonly ipBefore: string | null

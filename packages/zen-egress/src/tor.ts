@@ -1,6 +1,7 @@
 /** App-owned Tor tunnel: config, bridges, pluggable transports, supervised daemon, rotation, HTTP bridge. */
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { createHash } from 'node:crypto'
 import net from 'node:net'
 import type { Duplex } from 'node:stream'
 import { dirname, join } from 'node:path'
@@ -143,9 +144,22 @@ export function nextTorCircuitUser(): string {
   return currentTorCircuitUser()
 }
 
+/**
+ * Stable SOCKS auth user per session tag within one rotation epoch. Tor's
+ * IsolateSOCKSAuth gives different auth pairs independent circuits, so
+ * parallel DSH sessions (including spawned agents) each get their own exit
+ * IP without any per-request circuit churn.
+ */
+export function sessionCircuitUser(sessionTag: string | undefined, epoch = 0): string | undefined {
+  if (sessionTag === undefined || sessionTag.trim().length === 0) return undefined
+  const digest = createHash('sha256').update(`zen-session\u0000${sessionTag}`).digest('hex')
+  return `zs${epoch.toString(36)}${digest.slice(0, 20)}`
+}
+
 export class TorHttpBridge {
   private server: Server | undefined
   private circuitUser = currentTorCircuitUser()
+  private rotationEpoch = 0
   private readonly streams = new Set<Duplex>()
   port = 0
   url = ''
@@ -154,6 +168,9 @@ export class TorHttpBridge {
 
   setCircuitUser(user: string): void {
     this.circuitUser = user
+    // Bump the epoch so per-session circuit users change too; otherwise a
+    // global NEWNYM leaves every session's existing circuit in place.
+    this.rotationEpoch += 1
   }
 
   async start(): Promise<void> {
@@ -192,13 +209,13 @@ export class TorHttpBridge {
     })
   }
 
-  private async openTunnel(host: string, port: number): Promise<net.Socket> {
+  private async openTunnel(host: string, port: number, sessionTag?: string): Promise<net.Socket> {
     return openSocks5Socket({
       socksHost: '127.0.0.1',
       socksPort: this.socksPort,
       targetHost: host,
       targetPort: port,
-      username: this.circuitUser,
+      username: sessionCircuitUser(sessionTag, this.rotationEpoch) ?? this.circuitUser,
       password: 'x',
       timeoutMs: 20_000,
     })
@@ -215,9 +232,10 @@ export class TorHttpBridge {
       client.end('HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n')
       return
     }
+    const sessionTag = typeof req.headers['x-zen-session'] === 'string' ? req.headers['x-zen-session'] : undefined
     let upstream: net.Socket
     try {
-      upstream = await this.openTunnel(host, port)
+      upstream = await this.openTunnel(host, port, sessionTag)
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'tunnel failed'
       client.end(`HTTP/1.1 502 Bad Gateway\r\nContent-Length: ${Buffer.byteLength(detail)}\r\n\r\n${detail}`)
@@ -257,7 +275,8 @@ export class TorHttpBridge {
     try {
       const host = target.hostname.replace(/^\[|\]$/g, '')
       const port = target.port ? Number(target.port) : 80
-      const socket = await this.openTunnel(host, port)
+      const sessionTag = typeof req.headers['x-zen-session'] === 'string' ? req.headers['x-zen-session'] : undefined
+      const socket = await this.openTunnel(host, port, sessionTag)
       const headers = { ...req.headers }
       delete headers['proxy-connection']
       const upstreamReq = (await import('node:http')).request({

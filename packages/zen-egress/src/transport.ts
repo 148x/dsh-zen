@@ -120,7 +120,10 @@ export async function openProxySocket(
   const auth = proxy.username !== undefined
     ? `Proxy-Authorization: Basic ${Buffer.from(`${proxy.username}:${proxy.password ?? ''}`).toString('base64')}\r\n`
     : ''
-  raw.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${auth}Proxy-Connection: keep-alive\r\n\r\n`)
+  const session = options.sessionTag && options.sessionTag.trim().length > 0 && options.sessionTag.length <= 200
+    ? `X-Zen-Session: ${options.sessionTag.replace(/[^\x21-\x7e]/g, '')}\r\n`
+    : ''
+  raw.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${auth}${session}Proxy-Connection: keep-alive\r\n\r\n`)
   let rest: Buffer
   try {
     rest = await readConnectResponse(raw, timeoutMs, options.signal)
@@ -165,6 +168,8 @@ export interface ProxyRequestOptions {
   readonly body?: Buffer
   readonly signal?: AbortSignal
   readonly timeoutMs?: number
+  /** Session tag echoed to the local bridge; drives per-session circuit isolation. */
+  readonly sessionTag?: string
 }
 
 /** Send an HTTP/1.1 request through an HTTP CONNECT proxy and return the streaming response. */
