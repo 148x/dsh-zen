@@ -381,14 +381,14 @@ export class EgressService extends Service {
       this.logDebug(`pool-limit clear reason=${reason} resetAt=${active.resetAt} exits=${active.exits.join(',')}`)
     }
     const snap = this.snapshot
-    const next: Partial<EgressSnapshot> = {}
-    if (snap.exitHealth !== undefined && snap.exitHealth !== 'ok') next.exitHealth = 'ok'
-    if (snap.step === 'pool-limit') {
-      next.step = undefined
-      next.error = undefined
-      next.retryable = undefined
+    const clearHealth = snap.exitHealth !== undefined && snap.exitHealth !== 'ok'
+    const clearStep = snap.step === 'pool-limit'
+    if (clearHealth || clearStep) {
+      this.patch({
+        ...(clearHealth ? { exitHealth: 'ok' as const } : {}),
+        ...(clearStep ? { step: undefined, error: undefined, retryable: undefined } : {}),
+      })
     }
-    if (Object.keys(next).length > 0) this.patch(next)
   }
 
   private activePoolLimitOutcome(
