@@ -1082,7 +1082,7 @@ export class EgressService extends Service {
         return failedOutcome
       }
       if (!probeEnabled) {
-        const done: RotationOutcome = { ...outcome, steps: [...allSteps], retryable: outcome.status !== 'cancelled' }
+        const done: RotationOutcome = { ...outcome, steps: [...allSteps], retryable: true }
         await this.recordRotation(targetMode, done)
         this.logDebug(`rotate mode=${targetMode} attempt=${attempt + 1}/${attempts} status=${done.status} ip=${done.ipBefore ?? '-'}->${done.ipAfter ?? '-'} probe=skipped session=${sessionTag !== undefined ? 'on' : 'off'}`)
         return done
