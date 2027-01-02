@@ -7,7 +7,7 @@ Working codebase: `/home/akash/Projects/deepseek-harness` (clone of https://gith
 Reference codebase: `/home/akash/Projects/LarpCode` (clone of https://github.com/Tazmyan/LarpCode, baseline `8b1f3a5`)
 License: MIT
 
-## 0. Current implementation status (2026-01-01)
+## 0. Current implementation status (2027-01-02)
 
 - Workspace packages implemented: `dsh-zen-egress` (`packages/zen-egress`),
   `dsh-zen-llm` (`packages/llm-zen`), `dsh-zen-client`
@@ -16,34 +16,45 @@ License: MIT
 - `packages/zen-client` provides the native settings section id `dsh-zen`
   bound to the config namespace `zen-egress`; `/larp` opens that native
   settings page through `command/executed` and `settingsNavigation`. It exposes
-  all 22 config fields with switches, segmented controls, and staged form
+  all 26 config fields with switches, segmented controls, and staged form
   fields, plus a live status panel that polls `/api/zen/status` every 2
-  seconds and posts whitelisted actions to `/api/zen/action`.
-- Implemented configuration is the flat schema in
+  seconds, shows exit health and fallback chain, and posts whitelisted actions
+  to `/api/zen/action`.
+- Implemented configuration is the flat 26-field schema in
   `packages/zen-egress/src/config.ts`; the nested YAML sketch in section 3.5 is
-  the original proposal and is not the current schema.
+  the original proposal and is not the current schema. The default OpenCode
+  base URL is `https://opencode.ai/inference/openai/v1`.
 - Persistence currently resolves to
   `$DSH_HOME/data/zen/egress` (`history.json`, `rotations.json`, managed
   dependencies, tunnel state).
-- `packages/zen-egress/tests` contains 11 unit spec files and
-  `packages/llm-zen/tests` covers wire shaping, identity, classification,
-  streaming, and catalog behavior. There are no recorded live WARP/Tor network
-  checks or automated real DSH composition integration tests.
+- `packages/zen-egress/tests` contains 15 unit spec files and
+  `packages/llm-zen/tests` contains 2 spec files covering wire shaping,
+  identity, credentials, probe classification, per-session Tor circuits,
+  persistence, recovery, streaming, and catalog behavior. There are no recorded
+  automated live WARP/Tor network checks or automated real DSH composition
+  integration tests.
+- OpenCode Zen free requests require the active OpenCode OAuth credential
+  (loaded read-only from the local OpenCode database, including its organization
+  id), the OpenCode CLI wire shape, and an `<env>` / `Working directory:` block
+  in the leading system prompt. Kilo Free stays keyless. The exact free-pool
+  probe classifies responses as `pass`, `limited`, `auth`, `shape`,
+  `rate-limit`, or `error`; only `pass` verifies an exit and only `limited`
+  burns or rotates one.
 - Manual DSH smoke check: DSH `0.4.1-alpha.1` with the `zen` profile loaded
   a CI `dsh-zen-packages` artifact, composed `zen-egress`, `llm-zen`, and
-  `zen-client`, rendered the native `dsh-zen` settings section with all 22
-  fields, opened it from `/larp`, and listed `OpenCode Zen Free` and
-  `Kilo Free` in the model selector. The current artifact also exposes the
-  live status panel and slash commands `/direct`, `/warp`, `/tor`,
-  `/autoswitch`, and `/rotate`; live deployment checks are recorded in
+  `zen-client`, rendered the native `dsh-zen` settings section, opened it from
+  `/larp`, and listed `OpenCode Zen Free` and `Kilo Free` in the model
+  selector. Live deployment checks are recorded in `context.md` and
   `README.md` when performed.
-- Documented gaps: `curl-impersonate` is pinned but not invoked by the current
-  provider transport; `toolWaitMs` is exposed but not enforced; image inputs are
+- Documented gaps: `toolWaitMs` is exposed but not enforced; image inputs are
   not supported; the `shouldHandleLimit` provider/mode/host filter is wired into
   the service recovery hook; Tor exit verification falls back to a Cloudflare
-  trace IP. Per-IP token accounting (`zenEgress.noteTokens`) is called once per
-  successful stream with the parsed total or 0. See the root `README.md` for
-  the full current status and provider warnings.
+  trace IP; per-session fresh exits apply to Tor only, not WARP; service status
+  shows the most recently verified exit IP rather than a per-session exit
+  table. `curl-impersonate` and pinned Bun are fallback transports for managed
+  `opencode.ai` requests. Researched non-native egress alternatives are in
+  [alternatives.md](alternatives.md). See the root `README.md` for the full
+  current status and provider warnings.
 - Verification status: GitHub Actions verifies the workspace typecheck, build,
   tests, and package pack/upload on pushes to `main`; install uses the
   downloaded `dsh-zen-packages` artifact with profile `pnpm.overrides` for the
@@ -68,7 +79,8 @@ Success criteria:
 - DSH exposes OpenCode Zen free models and Kilo Free through normal DSH model
   catalogs, selection, streaming, tools, reasoning, usage, cancellation, and
   retry behavior.
-- Anonymous access works without an API key where the provider allows it.
+- OpenCode Zen Free uses the active local OpenCode OAuth credential; Kilo Free
+  remains keyless. dsh-zen never stores or prints provider tokens.
 - Three explicit egress modes exist: `direct`, `warp`, and `tor`.
 - `direct` uses the normal DSH connection.
 - `warp` routes managed free-model traffic through an app-owned WARP tunnel,
@@ -188,11 +200,15 @@ Routing invariants:
   reused across Tor/WARP switches and stops on Direct, explicit stop, or exit.
   Verify exit with Cloudflare trace (fallback `api.ipify.org`).
 - **Rotation**: manual and automatic rotation share a persisted cap of 30 per
-  rolling hour across restarts. Rotation succeeds only on a real exit change.
-  Report honest `rotated`, `same_ip`, `unverified`, `failed`, and `cancelled`
+  rolling hour across restarts. Rotation succeeds only on a real exit change
+  and a `pass` probe verdict; `limited` exits are burned and retried within the
+  bounded attempt budget, while non-exit verdicts stop without burning. Report
+  honest `rotated`, `same_ip`, `unverified`, `failed`, and `cancelled`
   outcomes. Burn identities by canonical form: IPv4 exact for 24 hours; IPv6
   `/64` until next UTC midnight plus 65 minutes. Keep last 100 rotations,
-  burned IPs, and recent per-IP usage in locked, atomically written JSON.
+  burned IPs, and recent per-IP usage in locked, atomically written JSON. On
+  Tor, per-session rotation advances only that session's circuit epoch and
+  probes with the same session tag; global rotation uses `SIGNAL NEWNYM`.
 - **WARP rotation**: rotate MASQUE device key or WireGuard account key with
   larger endpoint budget where available; restore the last-good profile on
   failure; reject same or burned identities.
@@ -214,10 +230,12 @@ Routing invariants:
   wave at a time, 5 second cooldown, 120 waves per 10 minutes, 32
   participants, parent depth cap 16, and dedupe repeated limits from the same
   failed request. Never prompt probe sessions.
-- **Identity and fingerprint refresh**: optional per-exit request identity
-  rotation (OpenCode-shaped session and cache identifiers) and device/TLS
-  profile refresh. Keep these configurable and off until live gateway tests
-  prove they are safe in DSH.
+- **Identity and fingerprint refresh**: per-exit request identity rotation
+  (fresh OpenCode-shaped session and affinity identifiers) and device/TLS
+  profile refresh. Implemented as `identityRotation` and `fingerprintRotation`;
+  both default on after live gateway tests showed a stable identity carries a
+  burned pool bucket across fresh exits, while non-exit probe verdicts stop
+  rotation without burning exits.
 - **Health and diagnostics**: 15-second tunnel watchdog, readiness checklist,
   route preview for a target URL, route-target probe, rotation history,
   burned IPs, per-IP usage, request log, safe error messages, and redacted
@@ -243,8 +261,8 @@ normal DSH plugins, not in patches to the agent loop.
                                 v
 +----------------------------- dsh-zen plugin tree -----------------------------+
 | LLM provider adapter(s) on ctx.llm                                             |
-|  - opencode-zen route: anonymous/free catalog, streaming, reasoning, tools,    |
-|    usage, abort, images, cancellation                                         |
+|  - opencode-zen route: OAuth-backed free catalog, streaming, reasoning, tools, |
+|    usage, abort, cancellation                                                 |
 |  - kilo-free route: keyless Kilo Free model                                    |
 |  - points wire traffic at local egress gateway                                 |
 |  - normal DSH model metadata, discovery, settings, retry policy                |
@@ -283,11 +301,13 @@ normal DSH plugins, not in patches to the agent loop.
   route must implement standard model metadata, catalog listing/discovery,
   settings integration, streaming chunks, tool calls, reasoning deltas, token
   usage, cancellation, and error classification.
-- Opencode Zen base URL defaults to `https://opencode.ai/zen/v1`. Fetch the
-  model list from `/models`; include free models (declared zero price and/or
-  official `-free` allowlist). Refresh lazily and in the background; keep the
-  last-good catalog on failure. A small fallback list is allowed for offline
-  startup.
+- Opencode Zen base URL defaults to `https://opencode.ai/inference/openai/v1`.
+  Fetch the model list from `/models`; include free models (declared zero price
+  and/or official `-free` allowlist). Refresh lazily and in the background; keep
+  the last-good catalog on failure. A small fallback list is allowed for offline
+  startup. The active OpenCode OAuth credential (access token and organization
+  id) is loaded read-only from the local OpenCode SQLite database; no token is
+  stored by dsh-zen.
 - Kilo Free uses the keyless `kilo-auto/free` route with the same gateway and
   transport abstractions. Provider-specific headers and request fields stay in
   one transport module.
@@ -356,8 +376,8 @@ the DSH profile data directory. Proposed shape:
 dsh-zen:
   mode: direct
   opencodeZen:
-    baseUrl: https://opencode.ai/zen/v1
-    anonymous: true
+    baseUrl: https://opencode.ai/inference/openai/v1
+    oauthCredential: active OpenCode local credential
     refreshMinutes: 5
     allowPaid: false
   kiloFree:
@@ -386,13 +406,16 @@ dsh-zen:
 ```
 
 The YAML above is the original nested proposal. The implemented schema in
-`packages/zen-egress/src/config.ts` is flat: `mode`, `warpProtocol`,
-`warpEndpoints`, `warpUpstreamProxy`, `torBridges`, `autoReset`, `autoSwitch`,
-`autoRotate`, `autoContinue`, `maxRotationsPerHour`, `maxAttemptsPerWave`, `retryDelayMs`,
+`packages/zen-egress/src/config.ts` is flat and has 26 fields: `mode`,
+`warpProtocol`, `warpEndpoints`, `warpUpstreamProxy`, `torBridges`, `autoReset`,
+`autoSwitch`, `autoRotate`, `autoContinue`, `maxRotationsPerHour`,
+`maxAttemptsPerWave`, `retryDelayMs`, `fallbackAfterLimits`, `fallbackChain`,
 `identityRotation`, `fingerprintRotation`, `rotatePoolCheck`, `impersonateTls`,
-`streamFirstByteMs`, `streamIdleMs`,
-`toolWaitMs`, `opencodeZenEnabled`, `kiloFreeEnabled`, `opencodeZenBaseUrl`,
-`kiloFreeBaseUrl`, and `catalogRefreshMinutes`.
+`streamFirstByteMs`, `streamIdleMs`, `toolWaitMs`, `opencodeZenEnabled`,
+`kiloFreeEnabled`, `opencodeZenBaseUrl`, `kiloFreeBaseUrl`, and
+`catalogRefreshMinutes`. After `fallbackAfterLimits` consecutive free-limit
+failures for a session (default 5), the service tries the next usable lane in
+`fallbackChain` (default `[warp, tor]`, cyclic; `direct` only if listed).
 
 Config fields follow DSH conventions (validated schema, no hardcoded
 deployment-varying tunables). Settings/UI surfaces follow DSH settings and
@@ -515,13 +538,17 @@ third-party notices; implementation lands in the DSH working clone.
 ### Phase 1: DSH free providers
 
 - [x] Implement `opencode-zen` provider route on `ctx.llm`.
-- [x] Implement anonymous catalog discovery, free filtering, cache, and
+- [x] Implement OAuth-backed catalog discovery, free filtering, cache, and
       fallback list.
 - [ ] Implement streaming SSE, reasoning deltas, tool calls, usage,
       cancellation, images, and typed failures.
   - Streaming SSE, reasoning deltas, tool calls, usage, cancellation, and typed
     failures are implemented. Image inputs are not supported yet.
 - [x] Implement Kilo Free keyless provider route.
+- [x] Implement OpenCode OAuth credential loading (read-only SQLite), exact free
+      gateway wire shape, `<env>` prompt injection, and probe verdict
+      classification (`pass`, `limited`, `auth`, `shape`, `rate-limit`,
+      `error`).
 - [ ] Verify against DSH Web UI and headless profiles; keep existing
       providers and models working.
 
@@ -563,16 +590,21 @@ third-party notices; implementation lands in the DSH working clone.
       honest outcomes.
   - Implemented in code and covered by unit tests; live network verification is
     pending.
-- [ ] Implement recovery wave, DSH retry integration or invisible continue,
+- [x] Implement recovery wave, DSH retry integration or invisible continue,
       wave limits, dedupe, and probe-session exclusion.
   - Recovery wave engine, `agent/request-finish` retry hook, and hidden
     `continue` source are implemented. `shouldHandleLimit` filters provider,
-    mode, and host in the service recovery hook. The manual DSH smoke check
-    covered settings and `/larp`; recovery has no automated DSH integration
-    test or live provider limit check.
+    mode, and host in the service recovery hook. Probe verdicts stop recovery
+    on `auth`, `shape`, `rate-limit`, and `error` without burning exits or
+    queuing another `continue`. The manual DSH smoke check covered settings and
+    `/larp`; recovery still has no automated DSH integration test.
 - [x] Implement optional identity and fingerprint rotation behind config.
-  - Identity epochs shape OpenCode headers; fingerprint epochs advance, but the
-    current transport still uses Node fetch headers.
+  - Identity epochs mint fresh OpenCode session/affinity identifiers;
+    fingerprint epochs reseed identity and managed TLS/transport profiles. Both
+    default on. Per-session Tor circuits isolate exits and rotate only that
+    session's circuit epoch; global rotation uses `SIGNAL NEWNYM`. After
+    `fallbackAfterLimits` consecutive limits, the cyclic `fallbackChain`
+    (default `[warp, tor]`) tries the next lane.
 
 ### Phase 5: Diagnostics and DSH UX
 
@@ -595,10 +627,10 @@ third-party notices; implementation lands in the DSH working clone.
 
 - [ ] Unit/integration tests for routes, fail-closed behavior, rotation cap,
       burn expiry, detectors, provider streaming, tunnel lifecycle, recovery.
-  - `packages/zen-egress/tests` has 11 unit spec files and
-    `packages/llm-zen/tests` covers the provider wire/catalog adapter contracts.
-    Live tunnel, process-cleanup, and DSH composition integration tests are
-    still missing.
+  - `packages/zen-egress/tests` has 15 unit spec files and
+    `packages/llm-zen/tests` has 2 spec files covering the provider
+    wire/catalog/credential contracts. Live tunnel, process-cleanup, and DSH
+    composition integration tests are still missing.
 - [ ] Process-cleanup tests: no tunnel children left after DSH exits.
 - [ ] Live manual checks for real WARP and Tor exits.
 - [ ] Confirm other DSH traffic and other apps stay on normal connection.
@@ -709,16 +741,19 @@ Manual checks:
   loopback gateway. The current adapter and gateway source has no explicit
   queue or semaphore enforcing that cap; treat it as an unverified contract,
   not a tested guarantee.
-- Provider wire identity deviation: `packages/llm-zen/src/wire.ts` deliberately
-  sends OpenCode-shaped identities instead of DSH's generic attribution
-  contract. `wireVersion()` defaults to `opencode/unknown/2.3.0/opencode`
-  (default arguments), and requests carry `x-opencode-client: opencode`,
-  `x-opencode-session-id`, `x-session-affinity`, `X-Session-Id`,
-  `x-opencode-session`, and optional project/parent headers. Kilo Free also
-  receives `HTTP-Referer: https://opencode.ai/` and `X-Title: opencode`. The
-  source comment says `opencode.ai`'s free gateway gates on the official
-  OpenCode client identity and can reject generic or older User-Agents with
-  `FreeUsageLimitError`. This is a provider-terms and identity risk to review.
+- Provider wire identity parity: `packages/llm-zen/src/wire.ts` reproduces the
+  observed stock OpenCode CLI request instead of DSH's generic attribution
+  contract. It sends `user-agent: opencode/prod/2.3.0/cli`,
+  `x-opencode-client: cli`, OAuth bearer plus `x-opencode-org-id`, valid 40-hex
+  `x-opencode-project`, and four identical session headers
+  (`x-opencode-session`, `x-opencode-session-id`, `x-session-affinity`,
+  `x-session-id`) carrying a freshly minted `ses_` id. Bodies are compact JSON
+  in observed key order without `prompt_cache_key` or `tool_choice`, and the
+  leading system prompt includes an `<env>` block with `Working directory:`.
+  Kilo Free also receives `HTTP-Referer: https://opencode.ai/` and
+  `X-Title: opencode`. This is a provider-terms and identity risk, not a
+  neutral transport detail. Researched non-native egress alternatives are in
+  [alternatives.md](alternatives.md).
 
 Verification notes:
 

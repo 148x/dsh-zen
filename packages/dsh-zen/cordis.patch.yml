@@ -20,14 +20,18 @@
         maxRotationsPerHour: 30
         maxAttemptsPerWave: 5
         retryDelayMs: 1000
-        identityRotation: false
-        fingerprintRotation: false
+        fallbackAfterLimits: 5
+        fallbackChain: [warp, tor]
+        identityRotation: true
+        fingerprintRotation: true
+        rotatePoolCheck: true
+        impersonateTls: true
         streamFirstByteMs: 90000
         streamIdleMs: 120000
         toolWaitMs: 120000
         opencodeZenEnabled: true
         kiloFreeEnabled: true
-        opencodeZenBaseUrl: 'https://opencode.ai/zen/v1'
+        opencodeZenBaseUrl: 'https://opencode.ai/inference/openai/v1'
         kiloFreeBaseUrl: 'https://api.kilo.ai/api/gateway'
         catalogRefreshMinutes: 60
 

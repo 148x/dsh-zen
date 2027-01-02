@@ -27,6 +27,13 @@ export function parseProxyUrl(value: string): ProxyEndpoint {
   }
 }
 
+/** Canonical session tag shared by the gateway sidecar, bridge, and probe. */
+export function normalizeSessionTag(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const cleaned = value.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 48)
+  return cleaned.length > 0 ? cleaned : undefined
+}
+
 export function proxyUrlFor(host: string, port: number, username?: string, password?: string): string {
   const auth = username !== undefined ? `${encodeURIComponent(username)}:${encodeURIComponent(password ?? '')}@` : ''
   return `http://${auth}${host}:${port}`
@@ -120,9 +127,8 @@ export async function openProxySocket(
   const auth = proxy.username !== undefined
     ? `Proxy-Authorization: Basic ${Buffer.from(`${proxy.username}:${proxy.password ?? ''}`).toString('base64')}\r\n`
     : ''
-  const session = options.sessionTag && options.sessionTag.trim().length > 0 && options.sessionTag.length <= 200
-    ? `X-Zen-Session: ${options.sessionTag.replace(/[^\x21-\x7e]/g, '')}\r\n`
-    : ''
+  const normalizedTag = normalizeSessionTag(options.sessionTag)
+  const session = normalizedTag !== undefined ? `X-Zen-Session: ${normalizedTag}\r\n` : ''
   raw.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${auth}${session}Proxy-Connection: keep-alive\r\n\r\n`)
   let rest: Buffer
   try {
@@ -183,7 +189,11 @@ export async function proxyHttpRequest(
   const host = url.hostname.replace(/^\[|\]$/g, '')
   const port = url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80)
   const timeoutMs = options.timeoutMs ?? 15_000
-  const socket = await openProxySocket(proxyUrl, host, port, url.protocol === 'https:', { timeoutMs, signal: options.signal })
+  const socket = await openProxySocket(proxyUrl, host, port, url.protocol === 'https:', {
+    timeoutMs,
+    signal: options.signal,
+    ...(options.sessionTag !== undefined ? { sessionTag: options.sessionTag } : {}),
+  })
   const headers: Record<string, string | string[] | undefined> = { ...options.headers }
   delete headers['proxy-authorization']
   delete headers['proxy-connection']

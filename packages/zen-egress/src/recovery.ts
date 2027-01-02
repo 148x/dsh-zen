@@ -55,7 +55,7 @@ export interface RecoveryParticipant {
 }
 
 export interface RotationDriver {
-  rotate(mode: RotationMode): Promise<RotationOutcome>
+  rotate(mode: RotationMode, sessionId?: string): Promise<RotationOutcome>
 }
 
 export interface RecoveryStrikeOptions {
@@ -225,7 +225,7 @@ export class RecoveryWaveEngine {
       for (let attempt = 0; attempt < this.maxAttempts; attempt++) {
         attempts += 1
         try {
-          last = await driver.rotate(mode)
+          last = await driver.rotate(mode, p.sessionId)
         } catch (error) {
           last = {
             status: 'failed',
@@ -233,11 +233,14 @@ export class RecoveryWaveEngine {
             ipAfter: null,
             steps: [],
             error: error instanceof Error ? error.message : String(error),
+            retryable: true,
           }
         }
         rotations.push(last)
         if (last.status === 'rotated') break
         if (last.status === 'cancelled') break
+        if (last.retryable === false) break
+        if (last.probeVerdict !== undefined && last.probeVerdict !== 'pass' && last.probeVerdict !== 'limited') break
         if (attempt + 1 < this.maxAttempts) await this.sleep(this.retryDelayMs)
       }
     }
@@ -253,8 +256,18 @@ export class RecoveryWaveEngine {
   ): RecoveryWaveResult {
     const base = { occurredAt: this.now(), rotations, meter: p.mode }
     if (rotated) return { ...base, ok: true, action: 'rotate' }
-    if (p.autoContinue) return { ...base, ok: true, action: 'continue', prompt: AUTO_PROMPT_TEXT, ...(reason ? { reason } : {}) }
-    return { ...base, ok: false, action: 'skip', ...(reason ? { reason } : {}), ...(last?.retryAfterMs !== undefined ? { retryAfterMs: last.retryAfterMs } : {}) }
+    const nonRetryable = last?.retryable === false
+      || (last?.probeVerdict !== undefined && last.probeVerdict !== 'pass' && last.probeVerdict !== 'limited')
+    if (p.autoContinue && !nonRetryable) {
+      return { ...base, ok: true, action: 'continue', prompt: AUTO_PROMPT_TEXT, ...(reason ? { reason } : {}) }
+    }
+    return {
+      ...base,
+      ok: false,
+      action: 'skip',
+      ...(reason ? { reason } : {}),
+      ...(last?.retryAfterMs !== undefined ? { retryAfterMs: last.retryAfterMs } : {}),
+    }
   }
 
   bindDriver(driver: RotationDriver): void {

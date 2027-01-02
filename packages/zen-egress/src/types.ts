@@ -1,4 +1,5 @@
 /** Shared egress vocabulary and fail-closed error. */
+import type { PoolProbeVerdict } from './probe.js'
 
 export type EgressMode = 'direct' | 'warp' | 'tor'
 export type EgressPhase = 'off' | 'starting' | 'ready' | 'active' | 'rotating' | 'failed' | 'stopping'
@@ -41,6 +42,7 @@ export interface RotationHistoryEntry {
   readonly step?: string
   readonly error?: string
   readonly retryAfterMs?: number
+  readonly probeVerdict?: PoolProbeVerdict
 }
 
 export interface BurnedIpEntry {
@@ -155,4 +157,8 @@ export interface RotationOutcome {
   readonly step?: string
   readonly error?: string
   readonly retryAfterMs?: number
+  /** Result of the exact free-pool probe after rotation, when enabled. */
+  readonly probeVerdict?: PoolProbeVerdict
+  /** False when callers must not loop another rotation on this outcome. */
+  readonly retryable?: boolean
 }

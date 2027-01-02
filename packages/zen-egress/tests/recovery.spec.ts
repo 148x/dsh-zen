@@ -275,7 +275,7 @@ describe('RecoveryWaveEngine rotation attempts', () => {
     expect(result.rotations).toHaveLength(3)
     expect(result.rotations.at(-1)).toMatchObject({ status: 'rotated', ipAfter: '198.51.100.9' })
     expect(driver.rotate).toHaveBeenCalledTimes(3)
-    expect(driver.rotate).toHaveBeenCalledWith('warp')
+    expect(driver.rotate).toHaveBeenCalledWith('warp', 'session-a')
     expect(sleeps).toEqual([250, 250])
   })
 
@@ -304,6 +304,77 @@ describe('RecoveryWaveEngine rotation attempts', () => {
     })
     expect(result.rotations).toHaveLength(3)
     expect(sleeps).toEqual([10, 10])
+  })
+
+  it('stops immediately on non-retryable outcomes and does not queue continue', async () => {
+    const sleeps: number[] = []
+    const driver = {
+      rotate: vi.fn(async () => outcome('failed', {
+        error: 'pool limit', step: 'pool-limit', retryable: false, probeVerdict: 'limited',
+      })),
+    }
+    const engine = new RecoveryWaveEngine({
+      cooldownMs: 0,
+      maxAttempts: 5,
+      retryDelayMs: 10,
+      sleep: async ms => { sleeps.push(ms) },
+    })
+    engine.bindDriver(driver)
+    const result = await engine.handle({
+      participant: participant({ autoContinue: true }),
+      failedRequestId: 'r1',
+      detect: true,
+    })
+    expect(result).toMatchObject({ ok: false, action: 'skip', reason: 'pool limit' })
+    expect(result.rotations).toHaveLength(1)
+    expect(driver.rotate).toHaveBeenCalledTimes(1)
+    expect(sleeps).toEqual([])
+  })
+
+  it('stops immediately on non-exit probe verdicts and does not queue continue', async () => {
+    const sleeps: number[] = []
+    const driver = {
+      rotate: vi.fn(async () => outcome('failed', {
+        error: 'shape rejected', step: 'probe-shape', probeVerdict: 'shape',
+      })),
+    }
+    const engine = new RecoveryWaveEngine({
+      cooldownMs: 0,
+      maxAttempts: 5,
+      retryDelayMs: 10,
+      sleep: async ms => { sleeps.push(ms) },
+    })
+    engine.bindDriver(driver)
+    const result = await engine.handle({
+      participant: participant({ autoContinue: true }),
+      failedRequestId: 'r1',
+      detect: true,
+    })
+    expect(result).toMatchObject({ ok: false, action: 'skip', reason: 'shape rejected' })
+    expect(result.rotations).toHaveLength(1)
+    expect(driver.rotate).toHaveBeenCalledTimes(1)
+    expect(sleeps).toEqual([])
+  })
+
+  it('retries after a limited probe verdict until a usable exit is found', async () => {
+    const driver = {
+      rotate: vi.fn()
+        .mockResolvedValueOnce(outcome('failed', {
+          error: 'exit limited', step: 'probe-limited', probeVerdict: 'limited', retryable: true,
+        }))
+        .mockResolvedValueOnce(outcome('rotated', { ipAfter: '198.51.100.9' })),
+    }
+    const engine = new RecoveryWaveEngine({
+      cooldownMs: 0,
+      maxAttempts: 5,
+      retryDelayMs: 0,
+      sleep: async () => {},
+    })
+    engine.bindDriver(driver)
+    const result = await engine.handle({ participant: participant(), failedRequestId: 'r1', detect: true })
+    expect(result).toMatchObject({ ok: true, action: 'rotate' })
+    expect(result.rotations).toHaveLength(2)
+    expect(driver.rotate).toHaveBeenCalledTimes(2)
   })
 
   it('stops immediately on cancelled outcomes and does not sleep', async () => {

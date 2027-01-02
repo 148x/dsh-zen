@@ -40,7 +40,12 @@ function sanitizeRotation(value: unknown): RotationHistoryEntry | undefined {
     ...(typeof item.step === 'string' ? { step: item.step } : {}),
     ...(typeof item.error === 'string' ? { error: item.error } : {}),
     ...(typeof item.retryAfterMs === 'number' ? { retryAfterMs: item.retryAfterMs } : {}),
+    ...(isPoolProbeVerdict(item.probeVerdict) ? { probeVerdict: item.probeVerdict } : {}),
   }
+}
+
+function isPoolProbeVerdict(value: unknown): value is NonNullable<RotationHistoryEntry['probeVerdict']> {
+  return value === 'pass' || value === 'limited' || value === 'auth' || value === 'shape' || value === 'rate-limit' || value === 'error'
 }
 
 function sanitizeBurned(value: unknown): BurnedIpEntry | undefined {

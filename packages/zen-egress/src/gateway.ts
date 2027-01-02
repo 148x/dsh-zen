@@ -4,7 +4,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { EgressNotReadyError } from './types.js'
 import type { EgressMode, EgressSnapshot, RequestLogEntry, RouteReason } from './types.js'
-import { proxyHttpRequest } from './transport.js'
+import { normalizeSessionTag, proxyHttpRequest } from './transport.js'
 import { isOpencodeHost } from './router.js'
 import { impersonateHttpRequest } from './impersonate.js'
 import { bunHttpRequest } from './bunsidecar.js'
@@ -58,7 +58,7 @@ const HOP_BY_HOP = new Set([
 function rewriteProxyUser(proxyUrl: string, sessionTag: string): string {
   try {
     const url = new URL(proxyUrl)
-    url.username = encodeURIComponent(sessionTag.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 48) || 'dsh-zen')
+    url.username = encodeURIComponent(normalizeSessionTag(sessionTag) ?? 'dsh-zen')
     url.password = 'x'
     return url.toString()
   } catch {
@@ -262,6 +262,12 @@ export class EgressGateway {
     }
     upstreamHeaders['accept-encoding'] = 'identity'
     if (bodyAllowed && body.length > 0) upstreamHeaders['content-length'] = String(body.length)
+    // Provider auth rides in a private gateway header so the local gateway
+    // bearer can be verified first. Only authenticated callers reach here.
+    const upstreamAuthorization = req.headers['x-zen-upstream-authorization']
+    if (typeof upstreamAuthorization === 'string' && upstreamAuthorization.trim().length > 0) {
+      upstreamHeaders.authorization = upstreamAuthorization.trim()
+    }
 
     const abort = new AbortController()
     let finished = false
@@ -287,7 +293,9 @@ export class EgressGateway {
         // free-pool gate scores client TLS, and undici's gets streams cut.
         // Bun fetch first (the fingerprint stock OpenCode and every working
         // fork rides); curl-impersonate profiles are the fallback.
-        const sidecarProxy = bunBinary !== undefined && route.proxyUrl !== undefined && map.hostname === 'opencode.ai'
+        // Tor's SOCKS bridge isolates circuits by proxy-auth username; WARP
+        // must keep its original endpoint/credentials untouched.
+        const sidecarProxy = bunBinary !== undefined && route.route === 'tor' && route.proxyUrl !== undefined
           ? rewriteProxyUser(route.proxyUrl, sessionId ?? 'dsh-zen')
           : route.proxyUrl
         const upstream = bunBinary !== undefined
@@ -327,8 +335,9 @@ export class EgressGateway {
           signal: abort.signal,
           timeoutMs: forwardTimeoutMs,
           // Per-session circuit isolation on the Tor bridge: each DSH session
-          // (including spawned agents) gets its own circuit and exit IP.
-          ...(sessionId !== undefined ? { sessionTag: sessionId } : {}),
+          // (including spawned agents) gets its own circuit and exit IP. WARP
+          // proxies do not carry session tags.
+          ...(route.route === 'tor' && sessionId !== undefined ? { sessionTag: sessionId } : {}),
         })
         clearTimeout(timer)
         res.writeHead(upstream.statusCode ?? 502, copyHeaders(upstream.headers))

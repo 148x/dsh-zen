@@ -10,8 +10,13 @@ import type {
   TokenUsage,
   ToolCallBlock,
 } from '@deepseek-ai/dsh-llm'
+import type { OpenCodeCredential } from './credentials.js'
 
 export type ProviderID = 'opencode-zen' | 'kilo-free'
+
+export const OPENCODE_USER_AGENT = 'opencode/prod/2.3.0/cli'
+export const DEFAULT_OPENCODE_PROJECT_ID = '28e8f16a5bf3ce041b9d48f533746f048e30731b'
+export const DEFAULT_MAX_COMPLETION_TOKENS = 32_000
 
 export interface ProviderSettingsLike {
   readonly enabled: boolean
@@ -48,6 +53,15 @@ export interface GatewayOptions {
 
 export function gatewayHeaders(egress: EgressLike, options: GatewayOptions): Headers {
   const headers = new Headers(options.headers ?? {})
+  // Provider auth rides to the gateway as a separate field so the gateway can
+  // authenticate our local bearer token and then hand the provider bearer to
+  // the upstream transport. Never let a caller inject this field directly.
+  headers.delete('x-zen-upstream-authorization')
+  const upstreamAuthorization = headers.get('authorization')
+  headers.delete('authorization')
+  if (upstreamAuthorization !== null && upstreamAuthorization.trim().length > 0) {
+    headers.set('x-zen-upstream-authorization', upstreamAuthorization)
+  }
   headers.set('authorization', `Bearer ${egress.gatewayToken}`)
   headers.set('x-zen-target', options.target)
   headers.set('x-zen-provider', options.provider)
@@ -110,7 +124,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-export function wireVersion(version = 'unknown', channel = 'unknown', name = 'opencode'): string {
+export function wireVersion(version = '1.1.2', channel = 'prod', name = 'cli'): string {
   const match = /^(\d+)\.(\d+)/.exec(version)
   const resolved = match !== null && (Number(match[1]) > 1 || (Number(match[1]) === 1 && Number(match[2]) >= 18))
     ? version
@@ -119,17 +133,40 @@ export function wireVersion(version = 'unknown', channel = 'unknown', name = 'op
 }
 
 const ID_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+const SESSION_ID_CACHE_LIMIT = 2048
+const sessionIdCache = new Map<string, string>()
 
-function shortHash(input: string): Buffer {
-  return createHash('sha256').update(input).digest()
+/**
+ * Mint an OpenCode-shaped session id: 12 hex chars from the low 48 bits of
+ * ~(ms * 0x1000 + 1), followed by 14 base62 chars. A provided seed caches the
+ * result so identity headers stay stable until the rotation epoch changes.
+ */
+export function mintSessionId(seed?: string, now = Date.now()): string {
+  if (seed !== undefined) {
+    const cached = sessionIdCache.get(seed)
+    if (cached !== undefined) return cached
+  }
+  const value = (~(BigInt(now) * 0x1000n + 1n)) & ((1n << 64n) - 1n)
+  const prefix = (value & ((1n << 48n) - 1n)).toString(16).padStart(12, '0')
+  const digest = createHash('sha256').update(seed ?? randomBytes(16).toString('hex')).digest()
+  let tail = ''
+  for (let i = 0; i < 14; i++) tail += ID_ALPHABET[digest[i % digest.length]! % 62]
+  const id = `ses_${prefix}${tail}`
+  if (seed !== undefined) {
+    if (sessionIdCache.size >= SESSION_ID_CACHE_LIMIT) {
+      const oldest = sessionIdCache.keys().next().value
+      if (oldest !== undefined) sessionIdCache.delete(oldest)
+    }
+    sessionIdCache.set(seed, id)
+  }
+  return id
 }
 
-function openCodeSessionId(seed: string): string {
-  const digest = shortHash(seed)
-  const timePrefix = digest.subarray(0, 6).toString('hex').slice(0, 12)
-  let tail = ''
-  for (let i = 0; i < 14; i++) tail += ID_ALPHABET[digest[(6 + i) % digest.length]! % 62]
-  return `ses_${timePrefix}${tail}`
+function validProjectId(value: string): string | undefined {
+  const trimmed = value.trim()
+  if (trimmed === 'global') return 'global'
+  if (/^[0-9a-f]{40}$/i.test(trimmed)) return trimmed.toLowerCase()
+  return undefined
 }
 
 /** Optional parent/project routing metadata a caller may attach beyond DSH's base GenerateOptions. */
@@ -155,31 +192,31 @@ export function identityFor(
   const identityEpoch = settings.identityRotation ? egress.identityRotationEpoch : 0
   const fingerprintEpoch = settings.fingerprintRotation ? egress.fingerprintRotationEpoch : 0
   const seed = `${rawSession}\u0000${identityEpoch}\u0000${fingerprintEpoch}`
-  const sessionId = openCodeSessionId(seed)
-  // Every grouping header must carry the official id shape. opencode.ai's free
-  // gateway rejects ses_<64 hex> ids with a synthetic FreeUsageLimitError, so a
-  // bare sha256 hex blob in an affinity header burns every request it touches.
-  // Parent ids are minted too: DSH session ids are not ses_-shaped.
-  const affinity = openCodeSessionId(`${seed}\u0000affinity`)
-  const cacheKey = openCodeSessionId(`${seed}\u0000cache`)
+  const sessionId = mintSessionId(seed)
+  // Captured OpenCode CLI traffic repeats the same minted session id in all
+  // four grouping headers. A separate affinity breaks the gateway's identity
+  // binding and a ses_<64 hex> shape is rejected as a synthetic limit.
+  const affinity = sessionId
+  const cacheKey = sessionId
   const wireOptions = options as IdentityOptions
-  const project = optionalString(wireOptions.projectID) ?? optionalString(wireOptions.projectId)
+  const rawProject = optionalString(wireOptions.projectID) ?? optionalString(wireOptions.projectId)
+  const project = rawProject === undefined
+    ? DEFAULT_OPENCODE_PROJECT_ID
+    : validProjectId(rawProject) ?? DEFAULT_OPENCODE_PROJECT_ID
   const parent = optionalString(wireOptions.parentSessionId) ?? optionalString(wireOptions.parentID)
-  const parentIdentity = parent === undefined ? undefined : openCodeSessionId(`${seed}\u0000parent\u0000${parent}`)
+  const parentIdentity = parent === undefined ? undefined : mintSessionId(`${seed}\u0000parent\u0000${parent}`)
   const headers: Record<string, string> = {
+    'x-opencode-session': sessionId,
     'x-opencode-session-id': sessionId,
+    'x-session-affinity': sessionId,
+    'x-session-id': sessionId,
     ...(parentIdentity !== undefined ? {
       'x-opencode-parent-session-id': parentIdentity,
       'x-parent-session-id': parentIdentity,
     } : {}),
-    'x-session-affinity': affinity,
-    // Exact LarpCode casing. Fetch Headers and HTTP/1 lower-case field names on the
-    // wire, so `new Headers(...).get('x-session-id')` and the raw record key both work.
-    'X-Session-Id': affinity,
-    'x-opencode-session': affinity,
     // Stock OpenCode CLI artifact value; the gateway validates the client label.
     'x-opencode-client': 'cli',
-    ...(project !== undefined ? { 'x-opencode-project': project } : {}),
+    'x-opencode-project': project,
   }
   return { sessionId, affinity, cacheKey, headers }
 }
@@ -204,15 +241,41 @@ function toolCallsOf(blocks: readonly ContentBlock[]): Array<{ id: string; name:
   return calls
 }
 
-export function buildMessages(options: GenerateOptions): Array<Record<string, unknown>> {
+/**
+ * opencode.ai's free gateway rejects system prompts without an <env> block
+ * containing a Working directory line. Append one when absent; the path value
+ * is irrelevant to the gate.
+ */
+export function withPromptEnv(system: string | undefined, workingDirectory = process.cwd()): string {
+  const base = system ?? ''
+  if (/<env>[\s\S]*?Working directory:[\s\S]*?<\/env>/.test(base)) return base
+  const cwd = workingDirectory.replace(/[\r\n]+/g, ' ').trim() || '/'
+  const block = `<env>\n  Working directory: ${cwd}\n</env>`
+  return base.length > 0 ? `${base}\n\n${block}` : block
+}
+
+export interface MessageBuildOptions {
+  readonly workingDirectory?: string
+}
+
+export function buildMessages(options: GenerateOptions, buildOptions: MessageBuildOptions = {}): Array<Record<string, unknown>> {
   const messages: Array<Record<string, unknown>> = []
+  let envInjected = false
+  const injectEnv = (text: string): string => {
+    if (envInjected) return text
+    envInjected = true
+    return withPromptEnv(text, buildOptions.workingDirectory)
+  }
+  // Loop-built DSH requests carry the prompt as a leading system-role message
+  // in `messages`; one-shot callers use `options.system`. Inject the gateway's
+  // required <env>/Working directory block into whichever prompt exists.
   if (options.system !== undefined && options.system.length > 0) {
-    messages.push({ role: 'system', content: options.system })
+    messages.push({ role: 'system', content: injectEnv(options.system) })
   }
   for (const message of options.messages) {
     const content = blockText(message.content)
     if (message.role === 'system' || message.role === 'developer') {
-      if (content.length > 0) messages.push({ role: 'system', content })
+      if (content.length > 0) messages.push({ role: 'system', content: injectEnv(content) })
       continue
     }
     if (message.role === 'user') {
@@ -243,19 +306,25 @@ export function buildMessages(options: GenerateOptions): Array<Record<string, un
       })
     }
   }
+  if (!envInjected) {
+    messages.unshift({ role: 'system', content: injectEnv('') })
+  }
   return messages
+}
+
+export interface RequestBuildOptions extends MessageBuildOptions {
+  readonly maxCompletionTokens?: number
 }
 
 export function buildRequestBody(
   options: GenerateOptions,
-  cacheKey: string,
+  buildOptions: RequestBuildOptions = {},
 ): Record<string, unknown> {
+  // Key order mirrors captured OpenCode CLI requests: model, messages, tools,
+  // stream, stream_options, max_completion_tokens, reasoning_effort.
   const body: Record<string, unknown> = {
     model: options.model,
-    messages: buildMessages(options),
-    stream: true,
-    stream_options: { include_usage: true },
-    prompt_cache_key: cacheKey,
+    messages: buildMessages(options, buildOptions),
   }
   if (options.tools !== undefined && options.tools.length > 0) {
     body.tools = options.tools.map(tool => ({
@@ -266,12 +335,13 @@ export function buildRequestBody(
         parameters: tool.parameters,
       },
     }))
-    body.tool_choice = 'auto'
   }
-  if (options.temperature !== undefined) body.temperature = options.temperature
-  if (options.maxTokens !== undefined) body.max_tokens = options.maxTokens
-  if (options.stop !== undefined && options.stop.length > 0) body.stop = options.stop
+  body.stream = true
+  body.stream_options = { include_usage: true }
+  body.max_completion_tokens = options.maxTokens ?? buildOptions.maxCompletionTokens ?? DEFAULT_MAX_COMPLETION_TOKENS
   if (options.reasoningEffort !== undefined) body.reasoning_effort = String(options.reasoningEffort)
+  if (options.temperature !== undefined) body.temperature = options.temperature
+  if (options.stop !== undefined && options.stop.length > 0) body.stop = options.stop
   return body
 }
 
@@ -280,17 +350,20 @@ export function buildHeaders(
   options: IdentityOptions,
   egress: EgressLike,
   settings: ProviderSettingsLike,
+  credential?: Pick<OpenCodeCredential, 'accessToken' | 'orgId'>,
 ): { headers: Record<string, string>; cacheKey: string; sessionId: string } {
   const identity = identityFor(options, egress, settings)
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     accept: 'text/event-stream',
+    // Captured stock OpenCode CLI identity. The free gateway rejects generic or
+    // older User-Agents with synthetic FreeUsageLimitError responses.
+    'user-agent': OPENCODE_USER_AGENT,
     ...identity.headers,
-    // Deliberate deviation from DSH's `attributionHeaders()` contract: opencode.ai's
-    // free gateway gates on the official OpenCode client identity and rejects generic
-    // or older User-Agents with FreeUsageLimitError. Keep the OpenCode wire UA for
-    // provider identity on every managed request rather than the DSH product token.
-    'user-agent': wireVersion(),
+  }
+  if (provider === 'opencode-zen' && credential !== undefined) {
+    headers.authorization = `Bearer ${credential.accessToken}`
+    headers['x-opencode-org-id'] = credential.orgId
   }
   if (provider === 'kilo-free') {
     headers['HTTP-Referer'] = 'https://opencode.ai/'

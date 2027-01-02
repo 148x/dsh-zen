@@ -17,6 +17,8 @@ export interface EgressConfig {
   maxRotationsPerHour: Volatile<number>
   maxAttemptsPerWave: Volatile<number>
   retryDelayMs: Volatile<number>
+  fallbackAfterLimits: Volatile<number>
+  fallbackChain: Volatile<string[]>
   identityRotation: Volatile<boolean>
   fingerprintRotation: Volatile<boolean>
   rotatePoolCheck: Volatile<boolean>
@@ -44,6 +46,10 @@ export const Config = z.object({
   maxRotationsPerHour: z.number().min(1).max(1000).step(1).default(30).volatile(),
   maxAttemptsPerWave: z.number().min(1).max(20).step(1).default(5).volatile(),
   retryDelayMs: z.number().min(0).max(60_000).step(1).default(1_000).volatile(),
+  // Consecutive free-limit failures per session before trying the next lane.
+  fallbackAfterLimits: z.number().min(1).max(100).step(1).default(5).volatile(),
+  // Ordered native failover lanes; direct is never used unless listed.
+  fallbackChain: z.array(z.string()).default(['warp', 'tor']).volatile(),
   // LarpCode parity: fresh session/cache identity per exit is on by default;
   // stable identity carries a burned pool bucket across otherwise fresh IPs.
   identityRotation: z.boolean().default(true).volatile(),
@@ -55,7 +61,7 @@ export const Config = z.object({
   toolWaitMs: z.number().min(1_000).max(600_000).step(1).default(120_000).volatile(),
   opencodeZenEnabled: z.boolean().default(true).volatile(),
   kiloFreeEnabled: z.boolean().default(true).volatile(),
-  opencodeZenBaseUrl: z.string().default('https://opencode.ai/zen/v1').volatile(),
+  opencodeZenBaseUrl: z.string().default('https://opencode.ai/inference/openai/v1').volatile(),
   kiloFreeBaseUrl: z.string().default('https://api.kilo.ai/api/gateway').volatile(),
   catalogRefreshMinutes: z.number().min(1).max(1440).step(1).default(60).volatile(),
 })

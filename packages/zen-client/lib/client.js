@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
 
     var en = {
       title: 'dsh-zen Egress & Free Models',
-      description: 'Direct/WARP/Tor egress, rotation, recovery, and keyless free providers.',
+      description: 'Direct/WARP/Tor egress, rotation, recovery, and managed free providers.',
       mode: 'Egress mode',
       modeHint: 'Direct uses the normal DSH connection. WARP and Tor are app-scoped to managed provider traffic.',
       warp: 'WARP',
@@ -41,8 +41,17 @@ window.__ModuleLoader__.load({
       maxRotationsPerHour: 'Max rotations per hour',
       maxAttemptsPerWave: 'Max attempts per wave',
       retryDelayMs: 'Retry delay (ms)',
+      fallbackAfterLimits: 'Fallback after consecutive limits',
+      fallbackAfterLimitsHint: 'Consecutive free-limit failures per session before trying the next lane in the fallback chain.',
+      fallbackChain: 'Fallback chain',
+      fallbackChainHint: 'Ordered native lanes for failover (warp, tor; direct only if listed).',
       identityRotation: 'Rotate session identity',
       fingerprintRotation: 'Rotate request fingerprint',
+      rotatePoolCheck: 'Verify rotated exit against free pool',
+      rotatePoolCheckHint: 'Probe the exact free-pool request after rotation; only working exits count.',
+      impersonateTls: 'TLS impersonation transport',
+      impersonateTlsHint: 'Use pinned Bun or curl-impersonate transport for managed provider requests.',
+      transport: 'Transport & TLS',
       streamFirstByteMs: 'First byte timeout (ms)',
       streamIdleMs: 'Stream idle timeout (ms)',
       toolWaitMs: 'Tool wait timeout (ms)',
@@ -68,6 +77,11 @@ window.__ModuleLoader__.load({
       statusTechnique: 'Active technique',
       statusExitIp: 'Exit IP',
       statusUnverified: 'Unverified',
+      statusExitHealth: 'Exit health',
+      exitHealth_ok: 'Healthy',
+      exitHealth_limited: 'Limited',
+      exitHealth_unknown: 'Unknown',
+      statusFallback: 'Fallback chain',
       statusAutoSwitch: 'Auto-switch',
       statusReadiness: 'Readiness',
       statusReady: 'Ready',
@@ -89,7 +103,7 @@ window.__ModuleLoader__.load({
     }
     var zh = {
       title: 'dsh-zen 出口与免费模型',
-      description: '配置 Direct/WARP/Tor 出口、轮换、恢复，以及无需密钥的免费提供商。',
+      description: '配置 Direct/WARP/Tor 出口、轮换、恢复，以及受管的免费提供商。',
       mode: '出口模式',
       modeHint: 'Direct 使用 DSH 的正常连接。WARP 和 Tor 仅作用于受管提供商的流量。',
       warp: 'WARP',
@@ -118,8 +132,17 @@ window.__ModuleLoader__.load({
       maxRotationsPerHour: '每小时最大轮换次数',
       maxAttemptsPerWave: '每轮最大尝试次数',
       retryDelayMs: '重试延迟（毫秒）',
+      fallbackAfterLimits: '连续受限后切换回退线路',
+      fallbackAfterLimitsHint: '每个会话连续遇到免费额度限制多少次后尝试回退链中的下一条线路。',
+      fallbackChain: '回退链',
+      fallbackChainHint: '按顺序排列的原生回退线路（warp、tor；仅当明确列出时才使用 direct）。',
       identityRotation: '轮换会话身份',
       fingerprintRotation: '轮换请求指纹',
+      rotatePoolCheck: '轮换后验证免费池可用性',
+      rotatePoolCheckHint: '轮换后发送精确的免费池探测请求，只接受可用的出口。',
+      impersonateTls: 'TLS 指纹模拟传输',
+      impersonateTlsHint: '对受管提供商请求使用固定的 Bun 或 curl-impersonate 传输。',
+      transport: '传输与 TLS',
       streamFirstByteMs: '首字节超时（毫秒）',
       streamIdleMs: '流空闲超时（毫秒）',
       toolWaitMs: '工具等待超时（毫秒）',
@@ -145,6 +168,11 @@ window.__ModuleLoader__.load({
       statusTechnique: '当前技术',
       statusExitIp: '出口 IP',
       statusUnverified: '未验证',
+      statusExitHealth: '出口健康',
+      exitHealth_ok: '正常',
+      exitHealth_limited: '受限',
+      exitHealth_unknown: '未知',
+      statusFallback: '回退链',
       statusAutoSwitch: '自动切换',
       statusReadiness: '就绪状态',
       statusReady: '就绪',
@@ -170,17 +198,19 @@ window.__ModuleLoader__.load({
       'opencodeZenBaseUrl', 'kiloFreeBaseUrl',
     ]
     var NUMBER_FIELDS = [
-      'maxRotationsPerHour', 'maxAttemptsPerWave', 'retryDelayMs',
+      'maxRotationsPerHour', 'maxAttemptsPerWave', 'retryDelayMs', 'fallbackAfterLimits',
       'streamFirstByteMs', 'streamIdleMs', 'toolWaitMs', 'catalogRefreshMinutes',
     ]
     var BOOL_FIELDS = [
       'autoReset', 'autoSwitch', 'autoRotate', 'autoContinue', 'identityRotation',
-      'fingerprintRotation', 'opencodeZenEnabled', 'kiloFreeEnabled',
+      'fingerprintRotation', 'rotatePoolCheck', 'impersonateTls',
+      'opencodeZenEnabled', 'kiloFreeEnabled',
     ]
     var FIELDS = [
       'mode', 'warpProtocol', 'warpEndpoints', 'warpUpstreamProxy', 'torBridges',
       'autoReset', 'autoSwitch', 'autoRotate', 'autoContinue', 'maxRotationsPerHour',
-      'maxAttemptsPerWave', 'retryDelayMs', 'identityRotation', 'fingerprintRotation',
+      'maxAttemptsPerWave', 'retryDelayMs', 'fallbackAfterLimits', 'fallbackChain',
+      'identityRotation', 'fingerprintRotation', 'rotatePoolCheck', 'impersonateTls',
       'streamFirstByteMs', 'streamIdleMs', 'toolWaitMs', 'opencodeZenEnabled',
       'kiloFreeEnabled', 'opencodeZenBaseUrl', 'kiloFreeBaseUrl', 'catalogRefreshMinutes',
     ]
@@ -197,8 +227,12 @@ window.__ModuleLoader__.load({
       { field: 'maxRotationsPerHour', kind: 'number', min: 1, max: 1000 },
       { field: 'maxAttemptsPerWave', kind: 'number', min: 1, max: 20 },
       { field: 'retryDelayMs', kind: 'number', min: 0, max: 60000 },
+      { field: 'fallbackAfterLimits', kind: 'number', min: 1, max: 100 },
+      { field: 'fallbackChain', kind: 'array' },
       { field: 'identityRotation', kind: 'boolean' },
       { field: 'fingerprintRotation', kind: 'boolean' },
+      { field: 'rotatePoolCheck', kind: 'boolean' },
+      { field: 'impersonateTls', kind: 'boolean' },
       { field: 'streamFirstByteMs', kind: 'number', min: 1000, max: 600000 },
       { field: 'streamIdleMs', kind: 'number', min: 1000, max: 600000 },
       { field: 'toolWaitMs', kind: 'number', min: 1000, max: 600000 },
@@ -322,6 +356,10 @@ window.__ModuleLoader__.load({
       if (field === 'warpUpstreamProxy') return 'warpUpstreamProxyHint'
       if (field === 'torBridges') return 'torBridgesHint'
       if (field === 'autoSwitch') return 'autoSwitchHint'
+      if (field === 'fallbackAfterLimits') return 'fallbackAfterLimitsHint'
+      if (field === 'fallbackChain') return 'fallbackChainHint'
+      if (field === 'rotatePoolCheck') return 'rotatePoolCheckHint'
+      if (field === 'impersonateTls') return 'impersonateTlsHint'
       return undefined
     }
 
@@ -556,6 +594,10 @@ window.__ModuleLoader__.load({
           row(t('statusMode'), t('mode_' + status.mode) + ' (' + status.phase + ')'),
           row(t('statusTechnique'), status.technique || '—'),
           row(t('statusExitIp'), status.exitIp || t('statusUnverified')),
+          row(t('statusExitHealth'), status.exitHealth ? t('exitHealth_' + status.exitHealth) : t('exitHealth_unknown')),
+          row(t('statusFallback'), Array.isArray(status.fallbackChain) && status.fallbackChain.length > 0
+            ? status.fallbackChain.join(' -> ') + ' (' + (status.fallbackAfterLimits || '?') + ')'
+            : '—'),
           row(t('statusAutoSwitch'), status.autoSwitch ? t('statusOn') : t('statusOff')),
           row(t('statusReadiness'), status.readiness && status.readiness.ready ? t('statusReady') : t('statusNotReady')),
           status.installing ? row(t('statusInstalling'), (status.installing.name || status.installing.id || '') + (status.installing.version ? ' ' + status.installing.version : '')) : null,
@@ -644,7 +686,8 @@ window.__ModuleLoader__.load({
         group('mode', ['mode'], state, props),
         group('warp', ['warpProtocol', 'warpEndpoints', 'warpUpstreamProxy'], state, props),
         group('tor', ['torBridges'], state, props),
-        group('rotation', ['autoReset', 'autoSwitch', 'autoRotate', 'autoContinue', 'maxRotationsPerHour', 'maxAttemptsPerWave', 'retryDelayMs', 'identityRotation', 'fingerprintRotation'], state, props),
+        group('rotation', ['autoReset', 'autoSwitch', 'autoRotate', 'autoContinue', 'maxRotationsPerHour', 'maxAttemptsPerWave', 'retryDelayMs', 'fallbackAfterLimits', 'fallbackChain', 'identityRotation', 'fingerprintRotation', 'rotatePoolCheck'], state, props),
+        group('transport', ['impersonateTls'], state, props),
         group('timeouts', ['streamFirstByteMs', 'streamIdleMs', 'toolWaitMs'], state, props),
         group('providers', ['opencodeZenEnabled', 'kiloFreeEnabled'], state, props),
         group('endpoints', ['opencodeZenBaseUrl', 'kiloFreeBaseUrl', 'catalogRefreshMinutes'], state, props)

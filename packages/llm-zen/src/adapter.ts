@@ -26,6 +26,7 @@ import {
   type EgressLike,
   type ProviderID,
 } from './wire.js'
+import { loadOpenCodeCredential, ZenCredentialError, type OpenCodeCredential } from './credentials.js'
 
 export const MANAGED_PROVIDERS: readonly ProviderID[] = ['opencode-zen', 'kilo-free']
 
@@ -124,8 +125,22 @@ export class ZenAdapter extends LlmAdapter {
       }
     }
     const egress = this.options.egress()
-    const headers = buildHeaders(provider, options, egress, settings)
-    const body = buildRequestBody(options, headers.cacheKey)
+    let credential: OpenCodeCredential | undefined
+    if (provider === 'opencode-zen') {
+      try {
+        credential = loadOpenCodeCredential()
+      } catch (error) {
+        if (error instanceof ZenCredentialError) {
+          throw failureError(error.message, error.code)
+        }
+        throw failureError(
+          `Could not load the OpenCode OAuth credential: ${error instanceof Error ? error.message : String(error)}`,
+          'ZEN_AUTH_INVALID',
+        )
+      }
+    }
+    const headers = buildHeaders(provider, options, egress, settings, credential)
+    const body = buildRequestBody(options)
     const target = baseUrlForCompletion(settings)
     const sessionId = options.sessionId === undefined ? headers.sessionId : String(options.sessionId)
     yield* streamChatCompletion({

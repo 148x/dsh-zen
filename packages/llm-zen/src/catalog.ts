@@ -1,7 +1,13 @@
 /** OpenCode Zen free-model discovery, filtering, cache, and fallback catalog. */
 import type { LlmModelInfo, LlmModelReasoningInfo, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { EgressLike, ProviderID } from './wire.js'
-import { failureError, gatewayFetch, wireVersion } from './wire.js'
+import {
+  DEFAULT_OPENCODE_PROJECT_ID,
+  OPENCODE_USER_AGENT,
+  failureError,
+  gatewayFetch,
+} from './wire.js'
+import { loadOpenCodeCredential, type OpenCodeCredential } from './credentials.js'
 
 export interface ZenModelRecord {
   readonly id: string
@@ -146,6 +152,32 @@ export interface ModelCatalogOptions {
   readonly fetchImpl?: typeof fetch
   readonly onChanged?: () => void
   readonly timeoutMs?: number
+  /** Optional credential source; defaults to the active local OpenCode OAuth row. */
+  readonly credential?: () => Pick<OpenCodeCredential, 'accessToken' | 'orgId'> | undefined
+}
+
+function defaultCatalogCredential(): Pick<OpenCodeCredential, 'accessToken' | 'orgId'> | undefined {
+  try {
+    return loadOpenCodeCredential()
+  } catch {
+    return undefined
+  }
+}
+
+export function catalogHeaders(
+  credential: Pick<OpenCodeCredential, 'accessToken' | 'orgId'> | undefined,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    accept: 'application/json',
+    'user-agent': OPENCODE_USER_AGENT,
+    'x-opencode-client': 'cli',
+    'x-opencode-project': DEFAULT_OPENCODE_PROJECT_ID,
+  }
+  if (credential !== undefined) {
+    headers.authorization = `Bearer ${credential.accessToken}`
+    headers['x-opencode-org-id'] = credential.orgId
+  }
+  return headers
 }
 
 export class ZenCatalog {
@@ -192,10 +224,10 @@ export class ZenCatalog {
     try {
       const egress = this.options.egress()
       const target = `${this.baseUrl()}/models`
-      const headers: Record<string, string> = {
-        accept: 'application/json',
-        'user-agent': wireVersion(),
-      }
+      const credential = this.options.credential === undefined
+        ? defaultCatalogCredential()
+        : this.options.credential()
+      const headers = catalogHeaders(credential)
       const fetcher = this.options.fetchImpl
       let response: Response
       if (fetcher !== undefined) {

@@ -13,40 +13,49 @@ Living map of DSH seams and LarpCode references for the workstreams in
 | M4 | Tunnel lifecycle, WARP/Tor helpers, dependencies, supervisor | Mapped; implemented in `packages/zen-egress`, live checks pending |
 | M5 | Rotation/state/persistence contract | Mapped; implemented in `packages/zen-egress`, live checks pending |
 
-## Implementation snapshot (2026-01-01)
+## Implementation snapshot (2027-01-02)
 
 - `packages/llm-zen` (`dsh-zen-llm`) implements `opencode-zen` and `kilo-free`
-  on `ctx.llm`, with free-catalog filtering, fallback record list, SSE
-  translation, reasoning, tool calls, usage, cancellation, and typed failures.
-  Images are not supported. Unit tests cover wire shaping, identity, error
-  classification, streaming, catalog filtering, and caching.
+  on `ctx.llm`, with OAuth credential loading, free-catalog filtering, fallback
+  record list, observed OpenCode CLI wire parity (UA, headers, session id
+  minting, compact body key order, `<env>`/`Working directory:` prompt block),
+  SSE translation, reasoning, tool calls, usage, cancellation, and typed
+  failures. Images are not supported. Its 2 spec files cover wire shaping,
+  identity, credentials, error classification, streaming, catalog filtering,
+  and caching.
 - `packages/zen-egress` (`dsh-zen-egress`) implements the `zenEgress` service,
-  loopback gateway, router, Direct/WARP/Tor managers, pinned dependency install,
-  rotation/recovery engine, persistence, redacted diagnostics, and slash
-  commands. Unit tests cover the implemented modules; no live WARP/Tor check
-  is recorded. `zenEgress.noteTokens` is called once per successful stream with
-  parsed token usage or 0. `shouldHandleLimit` filters provider, mode, and host
-  in the service recovery hook.
+  loopback gateway, router, Direct/WARP/Tor managers, pinned dependency install
+  (including Bun sidecar with `curl-impersonate` fallback), exact-shape pool
+  probe verdicts, per-session Tor circuit isolation/rotation, cyclic fallback
+  chain, rotation/recovery engine, persistence, redacted diagnostics, and slash
+  commands. Its 15 spec files cover the implemented modules; no live WARP/Tor
+  check is recorded in CI. `zenEgress.noteTokens` is called once per successful
+  stream with parsed token usage or 0. `shouldHandleLimit` filters provider,
+  mode, and host in the service recovery hook.
 - `packages/dsh-zen` (`dsh-zen`) is the bundle package with
   `dsh.bundle.patch: ./cordis.patch.yml`. Its patch inserts `zen-egress`,
-  `llm-zen`, and `zen-client` rows.
+  `llm-zen`, and `zen-client` rows with all 26 `zen-egress` defaults.
 - `packages/zen-client` (`dsh-zen-client`) ships the native settings section
   id `dsh-zen`, bound to config namespace `zen-egress`; `/larp` opens it
-  through `command/executed` and `settingsNavigation`. The browser half is
-  `lib/client.js`, with locale metadata files in `locale/`.
-- Current config is the flat schema in
-  `packages/zen-egress/src/config.ts`, not the nested sketch in `project.md`.
-  Persistence uses `$DSH_HOME/data/zen/egress`; history caps are 100 rotations,
-  200 burned identities, and 200 usage entries.
-- Gaps recorded in the root README: `curl-impersonate` is pinned but not
-  invoked; `toolWaitMs` is not enforced; Tor verification falls back to a
-  Cloudflare trace IP.
+  through `command/executed` and `settingsNavigation`. `lib/client.js` renders
+  all 26 fields plus exit health/fallback status; locale metadata files live in
+  `locale/`.
+- Current config is the flat 26-field schema in
+  `packages/zen-egress/src/config.ts`, with default OpenCode base URL
+  `https://opencode.ai/inference/openai/v1`, `fallbackAfterLimits: 5`, and
+  cyclic `fallbackChain: [warp, tor]`. Persistence uses
+  `$DSH_HOME/data/zen/egress`; history caps are 100 rotations, 200 burned
+  identities, and 200 usage entries.
+- Gaps recorded in the root README: `toolWaitMs` is not enforced; per-session
+  fresh exits apply to Tor only; status shows only the latest verified exit;
+  alternative egress ideas are researched in [alternatives.md](alternatives.md)
+  and are not native lanes.
 - Verification: GitHub Actions verifies typecheck, build, tests, and packed
   artifacts for the current commit. A manual DSH `0.4.1-alpha.1` smoke check
   loaded the CI `dsh-zen-packages` artifact and verified profile composition,
   the native `dsh-zen` settings section, `/larp`, and the `OpenCode Zen Free`
-  and `Kilo Free` model selector entries. Live provider and tunnel network
-  verification remains pending.
+  and `Kilo Free` model selector entries. Live deployment results are recorded
+  in `context.md`.
 
 ## M1: DSH LLM provider and plugin composition
 
@@ -486,9 +495,10 @@ Source: `/home/akash/Projects/LarpCode` (baseline `8b1f3a5`).
 - LarpCode is MIT (`LICENSE`, `THIRD_PARTY_NOTICES.md`, `VENDOR.md`), with its
   license notice naming `Copyright (c) 2025 opencode`.
 - Binary notices: `wireproxy` v1.1.3 (ISC), `wgcf` v2.3.1 (MIT), `usque`
-  v5.0.0 (MIT), Tor Expert Bundle v16.0.1 (BSD-3-Clause), and
-  `curl-impersonate` v2.3.2 (MIT, lexiforest fork). DSH, cordis, and
-  schemastery are MIT.
+  v5.0.0 (MIT), Tor Expert Bundle v16.0.1 (BSD-3-Clause), Bun v1.4.4 (MIT),
+  and `curl-impersonate` v2.3.2 (MIT, lexiforest fork). DSH, cordis, and
+  schemastery are MIT. Researched non-native alternatives are documented in
+  `docs/alternatives.md` with terms and privacy notes.
 - `THIRD_PARTY_NOTICES.md` in this repository records these notices and notes
   that LarpCode is a behavioral/implementation reference with no vendored source
   file. Keep notices current if copied/adapted code or managed binaries change.
@@ -496,9 +506,11 @@ Source: `/home/akash/Projects/LarpCode` (baseline `8b1f3a5`).
 ## Open mapping decisions
 
 1. Custom dedicated adapter for managed routes vs. pi-ai provider rows:
-   resolved: a dedicated adapter in `packages/llm-zen` handles anonymous
-   catalog filtering, request identity headers, gateway routing, and custom
-   failure handling.
+   resolved: a dedicated adapter in `packages/llm-zen` handles OAuth-backed
+   catalog filtering, observed OpenCode CLI request parity, gateway routing,
+   and custom failure handling. Live testing showed the free gateway requires
+   the active OpenCode OAuth credential and `<env>` prompt block, not anonymous
+   `Bearer public`.
 2. Host-side egress service mounting and profile-scoped state location need
    M2 results.
    - Resolved: `dsh-zen-egress` provides the host-side `zenEgress` service, and
@@ -513,5 +525,21 @@ Source: `/home/akash/Projects/LarpCode` (baseline `8b1f3a5`).
    - Resolved: slash commands cover status, mode, route, probe, rotation, burn,
      history, usage reset, and diagnostics. `dsh-zen-client` provides the
      native settings section id `dsh-zen` bound to config namespace
-     `zen-egress`; `/larp` opens it through `command/executed` and
-     `settingsNavigation`.
+     `zen-egress` with all 26 flat fields plus live status; `/larp` opens it
+     through `command/executed` and `settingsNavigation`.
+5. Free-pool probe and rotation semantics:
+   - Resolved: the probe sends the exact accepted OpenCode inference shape and
+     OAuth identity; verdicts are `pass`, `limited`, `auth`, `shape`,
+     `rate-limit`, and `error`. Only `pass` verifies an exit; only `limited`
+     burns/rotates. Non-exit verdicts return non-retryable failure and stop
+     recovery without queuing another `continue`.
+6. Per-session exits and fallback:
+   - Resolved: Tor uses SOCKS-auth circuit isolation (`IsolateSOCKSAuth`) so
+     each DSH session/agent gets its own exit; per-session rotation advances
+     only that session's circuit epoch and probes with the same tag. WARP uses
+     one shared tunnel exit. After `fallbackAfterLimits` consecutive limits,
+     the service walks `fallbackChain` cyclically from the current lane.
+7. Additional egress lanes (Psiphon, i2pd/I2P, proxy pools, residential/mobile,
+   SSH/VPS, AWS, edge relays):
+   - Resolved: researched in `docs/alternatives.md`; none implemented as a
+     native runtime lane. Native proxy-pool support is deferred.

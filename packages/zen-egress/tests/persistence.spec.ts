@@ -117,7 +117,8 @@ describe('EgressHistoryStore', () => {
       rotations: [
         null,
         { at: 'bad', mode: 'warp', status: 'rotated', ipBefore: null, ipAfter: null },
-        { at: 10, mode: 'tor', status: 'rotated', ipBefore: null, ipAfter: '203.0.113.2', retryAfterMs: 50 },
+        { at: 10, mode: 'tor', status: 'rotated', ipBefore: null, ipAfter: '203.0.113.2', retryAfterMs: 50, probeVerdict: 'limited' },
+        { at: 11, mode: 'tor', status: 'failed', ipBefore: null, ipAfter: null, probeVerdict: 'bogus' },
       ],
       burned: [
         { ip: '203.0.113.9' },
@@ -132,7 +133,8 @@ describe('EgressHistoryStore', () => {
     })
     const snapshot = await store.snapshot(now)
     expect(snapshot.rotations).toEqual([
-      { at: 10, mode: 'tor', status: 'rotated', ipBefore: null, ipAfter: '203.0.113.2', retryAfterMs: 50 },
+      { at: 11, mode: 'tor', status: 'failed', ipBefore: null, ipAfter: null },
+      { at: 10, mode: 'tor', status: 'rotated', ipBefore: null, ipAfter: '203.0.113.2', retryAfterMs: 50, probeVerdict: 'limited' },
     ])
     expect(snapshot.burned).toEqual([{ ip: '203.0.113.10', at: now - 1_000, reason: 'manual' }])
     expect(snapshot.usage).toEqual([

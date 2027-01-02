@@ -1,5 +1,5 @@
 /** Exit verification and wrong-route detection using real network traces. */
-import { proxyHttpRequest } from './transport.js'
+import { proxyHttpRequest, type ProxyRequestOptions } from './transport.js'
 
 export const CLOUDFLARE_TRACE_URL = 'https://www.cloudflare.com/cdn-cgi/trace'
 export const TOR_CHECK_URL = 'https://check.torproject.org/api/ip'
@@ -49,11 +49,21 @@ export async function probeWarpTrace(proxyHttpUrl: string, timeoutMs = 15_000, s
   }
 }
 
-export async function probeTorExit(proxyHttpUrl: string, timeoutMs = 20_000, signal?: AbortSignal): Promise<{ ok: true; ip: string } | { ok: false; error: string }> {
+export async function probeTorExit(
+  proxyHttpUrl: string,
+  timeoutMs = 20_000,
+  signal?: AbortSignal,
+  sessionTag?: string,
+): Promise<{ ok: true; ip: string } | { ok: false; error: string }> {
+  const requestOptions: ProxyRequestOptions = {
+    method: 'GET',
+    headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+    timeoutMs,
+    ...(signal ? { signal } : {}),
+    ...(sessionTag !== undefined ? { sessionTag } : {}),
+  }
   try {
-    const response = await proxyHttpRequest(proxyHttpUrl, TOR_CHECK_URL, {
-      method: 'GET', headers: { accept: 'application/json', 'cache-control': 'no-cache' }, timeoutMs, ...(signal ? { signal } : {}),
-    })
+    const response = await proxyHttpRequest(proxyHttpUrl, TOR_CHECK_URL, requestOptions)
     if (response.statusCode === 200) {
       const body = await readBody(response)
       try {
@@ -68,15 +78,24 @@ export async function probeTorExit(proxyHttpUrl: string, timeoutMs = 20_000, sig
   } catch {
     /* fall through to trace */
   }
-  const trace = await probeTorTraceIp(proxyHttpUrl, timeoutMs, signal)
+  const trace = await probeTorTraceIp(proxyHttpUrl, timeoutMs, signal, sessionTag)
   if (trace.ok) return trace
   return { ok: false, error: trace.error }
 }
 
-async function probeTorTraceIp(proxyHttpUrl: string, timeoutMs: number, signal?: AbortSignal): Promise<{ ok: true; ip: string } | { ok: false; error: string }> {
+async function probeTorTraceIp(
+  proxyHttpUrl: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  sessionTag?: string,
+): Promise<{ ok: true; ip: string } | { ok: false; error: string }> {
   try {
     const response = await proxyHttpRequest(proxyHttpUrl, CLOUDFLARE_TRACE_URL, {
-      method: 'GET', headers: { accept: 'text/plain', 'cache-control': 'no-cache' }, timeoutMs, ...(signal ? { signal } : {}),
+      method: 'GET',
+      headers: { accept: 'text/plain', 'cache-control': 'no-cache' },
+      timeoutMs,
+      ...(signal ? { signal } : {}),
+      ...(sessionTag !== undefined ? { sessionTag } : {}),
     })
     if (response.statusCode !== 200) {
       response.resume()

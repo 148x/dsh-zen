@@ -1,15 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GenerateOptions, LlmError, StreamChunk } from '@deepseek-ai/dsh-llm'
 import {
+  DEFAULT_MAX_COMPLETION_TOKENS,
+  DEFAULT_OPENCODE_PROJECT_ID,
+  OPENCODE_USER_AGENT,
   buildHeaders,
   buildMessages,
   buildRequestBody,
   classifyError,
   classifyErrorPayload,
   gatewayFetch,
+  gatewayHeaders,
   identityFor,
   streamChatCompletion,
   wireVersion,
+  withPromptEnv,
   type EgressLike,
   type ProviderSettingsLike,
 } from '../src/wire.js'
@@ -22,7 +27,7 @@ afterEach(() => {
 function settings(overrides: Partial<ProviderSettingsLike> = {}): ProviderSettingsLike {
   return {
     enabled: true,
-    baseUrl: 'https://opencode.ai/zen/v1',
+    baseUrl: 'https://opencode.ai/inference/openai/v1',
     catalogRefreshMinutes: 60,
     streamFirstByteMs: 5_000,
     streamIdleMs: 5_000,
@@ -74,10 +79,12 @@ describe('identity and request shaping', () => {
     const again = identityFor(generate({ sessionId: 'session-1' as never }), egress(), settings())
     expect(base.sessionId).toMatch(/^ses_[0-9a-zA-Z]+$/)
     expect(base.sessionId).toBe(again.sessionId)
+    expect(base.headers['x-opencode-session']).toBe(base.sessionId)
     expect(base.headers['x-opencode-session-id']).toBe(base.sessionId)
-    expect(base.headers['x-session-affinity']).toBe(base.affinity)
-    expect(base.headers['X-Session-Id']).toBe(base.affinity)
+    expect(base.headers['x-session-affinity']).toBe(base.sessionId)
+    expect(base.headers['x-session-id']).toBe(base.sessionId)
     expect(base.headers['x-opencode-client']).toBe('cli')
+    expect(base.headers['x-opencode-project']).toBe(DEFAULT_OPENCODE_PROJECT_ID)
 
     const rotated = identityFor(
       generate({ sessionId: 'session-1' as never }),
@@ -85,7 +92,7 @@ describe('identity and request shaping', () => {
       settings({ identityRotation: true }),
     )
     expect(rotated.sessionId).not.toBe(base.sessionId)
-    expect(rotated.affinity).not.toBe(base.affinity)
+    expect(rotated.affinity).toBe(rotated.sessionId)
     expect(identityFor(
       generate({ sessionId: 'session-1' as never }),
       egress({ identityRotationEpoch: 1 }),
@@ -99,22 +106,57 @@ describe('identity and request shaping', () => {
       projectID: 'proj',
       parentSessionId: 'parent',
     } as never, egress(), settings())
-    expect(identity.headers['x-opencode-project']).toBe('proj')
+    expect(identity.headers['x-opencode-project']).toBe(DEFAULT_OPENCODE_PROJECT_ID)
     expect(identity.headers['x-opencode-parent-session-id']).toMatch(/^ses_[0-9a-zA-Z]+$/)
     expect(identity.headers['x-parent-session-id']).toBe(identity.headers['x-opencode-parent-session-id'])
+
+    const valid = identityFor({
+      ...generate({ sessionId: 's' as never }),
+      projectID: '0123456789abcdef0123456789abcdef01234567',
+    } as never, egress(), settings())
+    expect(valid.headers['x-opencode-project']).toBe('0123456789abcdef0123456789abcdef01234567')
+    const global = identityFor({
+      ...generate({ sessionId: 's' as never }),
+      projectID: 'global',
+    } as never, egress(), settings())
+    expect(global.headers['x-opencode-project']).toBe('global')
   })
 
   it('sets the OpenCode wire user-agent and Kilo attribution headers', () => {
-    expect(wireVersion()).toBe('opencode/unknown/2.3.0/opencode')
+    expect(wireVersion()).toBe('opencode/prod/2.3.0/cli')
+    expect(OPENCODE_USER_AGENT).toBe('opencode/prod/2.3.0/cli')
     const options = generate({ sessionId: 's' as never })
-    const zen = buildHeaders('opencode-zen', options, egress(), settings())
-    expect(zen.headers['user-agent']).toBe('opencode/unknown/2.3.0/opencode')
+    const zen = buildHeaders('opencode-zen', options, egress(), settings(), {
+      accessToken: 'oauth-token', orgId: 'org_123',
+    })
+    expect(zen.headers['user-agent']).toBe('opencode/prod/2.3.0/cli')
     expect(zen.headers['content-type']).toBe('application/json')
+    expect(zen.headers.authorization).toBe('Bearer oauth-token')
+    expect(zen.headers['x-opencode-org-id']).toBe('org_123')
     expect(zen.headers['HTTP-Referer']).toBeUndefined()
 
     const kilo = buildHeaders('kilo-free', options, egress(), settings())
     expect(kilo.headers['HTTP-Referer']).toBe('https://opencode.ai/')
     expect(kilo.headers['X-Title']).toBe('opencode')
+  })
+
+  it('injects the env prompt block into explicit and leading system messages', () => {
+    expect(withPromptEnv('base', '/workspace')).toBe('base\n\n<env>\n  Working directory: /workspace\n</env>')
+    expect(withPromptEnv('base\n<env>\n  Working directory: /x\n</env>', '/workspace'))
+      .toBe('base\n<env>\n  Working directory: /x\n</env>')
+    const leading = buildMessages(generate({
+      system: undefined,
+      messages: [
+        { id: 's1', role: 'system', content: [{ type: 'text', text: 'loop system' }] },
+        { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }] },
+      ] as never,
+    }), { workingDirectory: '/workspace' })
+    expect(leading).toEqual([
+      { role: 'system', content: 'loop system\n\n<env>\n  Working directory: /workspace\n</env>' },
+      { role: 'user', content: 'hi' },
+    ])
+    const noSystem = buildMessages(generate({ messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }] }] as never }), { workingDirectory: '/workspace' })
+    expect(noSystem[0]).toEqual({ role: 'system', content: '<env>\n  Working directory: /workspace\n</env>' })
   })
 
   it('maps messages, tools, and sampling options to OpenAI chat completions', () => {
@@ -129,9 +171,9 @@ describe('identity and request shaping', () => {
         },
         { id: 't1', role: 'tool', toolCallId: 'call_1', content: [{ type: 'text', text: 'result' }] },
       ] as never,
-    }))
+    }), { workingDirectory: '/workspace' })
     expect(messages).toEqual([
-      { role: 'system', content: 'system prompt' },
+      { role: 'system', content: 'system prompt\n\n<env>\n  Working directory: /workspace\n</env>' },
       { role: 'user', content: 'hello' },
       {
         role: 'assistant', content: null,
@@ -151,26 +193,55 @@ describe('identity and request shaping', () => {
         description: 'Lookup',
         parameters: { type: 'object', properties: {} },
       } as never],
-    }), 'cache-key')
+    }), { workingDirectory: '/workspace' })
+    expect(Object.keys(body)).toEqual([
+      'model', 'messages', 'tools', 'stream', 'stream_options',
+      'max_completion_tokens', 'reasoning_effort', 'temperature', 'stop',
+    ])
     expect(body).toMatchObject({
       model: KILO_FREE_MODEL_ID,
       stream: true,
       stream_options: { include_usage: true },
-      prompt_cache_key: 'cache-key',
+      max_completion_tokens: 128,
       temperature: 0.2,
-      max_tokens: 128,
       stop: ['STOP'],
       reasoning_effort: 'high',
-      tool_choice: 'auto',
     })
+    expect(body.prompt_cache_key).toBeUndefined()
+    expect(body.tool_choice).toBeUndefined()
+    expect(body.max_tokens).toBeUndefined()
     expect(body.tools).toEqual([{
       type: 'function',
       function: { name: 'lookup', description: 'Lookup', parameters: { type: 'object', properties: {} } },
     }])
+    const defaultBody = buildRequestBody(generate({ model: 'big-pickle' }), { workingDirectory: '/workspace' })
+    expect(defaultBody.max_completion_tokens).toBe(DEFAULT_MAX_COMPLETION_TOKENS)
+    expect(defaultBody.reasoning_effort).toBeUndefined()
   })
 })
 
 describe('gateway fetch', () => {
+  it('moves provider auth to the upstream field and replaces it with the gateway token', () => {
+    const headers = gatewayHeaders(egress(), {
+      target: 'https://opencode.ai/inference/openai/v1/chat/completions',
+      provider: 'opencode-zen',
+      model: 'deepseek-v4.1-flash-free',
+      sessionId: 'session tag/1',
+      headers: {
+        authorization: 'Bearer provider-token',
+        'x-zen-upstream-authorization': 'Bearer spoofed',
+        'x-other': 'keep',
+      },
+    })
+    expect(headers.get('authorization')).toBe('Bearer token')
+    expect(headers.get('x-zen-upstream-authorization')).toBe('Bearer provider-token')
+    expect(headers.get('x-zen-target')).toBe('https://opencode.ai/inference/openai/v1/chat/completions')
+    expect(headers.get('x-zen-provider')).toBe('opencode-zen')
+    expect(headers.get('x-zen-model')).toBe('deepseek-v4.1-flash-free')
+    expect(headers.get('x-zen-session')).toBe('session tag/1')
+    expect(headers.get('x-other')).toBe('keep')
+  })
+
   it('sends GET/HEAD without a body and surfaces gateway failures', async () => {
     const calls: Array<{ url: string; init: RequestInit }> = []
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
@@ -346,15 +417,24 @@ describe('catalog', () => {
     const onChanged = vi.fn()
     const catalog = new ZenCatalog({
       egress: () => egress(),
-      baseUrl: () => 'https://opencode.ai/zen/v1/',
+      baseUrl: () => 'https://opencode.ai/inference/openai/v1/',
       refreshMinutes: () => 60,
       now: () => now,
       fetchImpl: fetchImpl as unknown as typeof fetch,
+      credential: () => ({ accessToken: 'oauth-token', orgId: 'org_123' }),
       onChanged,
     })
     expect((await catalog.list()).map(record => record.id)).toEqual(['foo-free'])
     expect(fetchImpl).toHaveBeenCalledTimes(1)
-    expect((fetchImpl.mock.calls[0] as unknown as unknown[])[0]).toBe('https://opencode.ai/zen/v1/models')
+    expect((fetchImpl.mock.calls[0] as unknown as unknown[])[0]).toBe('https://opencode.ai/inference/openai/v1/models')
+    const catalogInit = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1]
+    expect(catalogInit.method).toBe('GET')
+    const catalogHeaders = catalogInit.headers as Record<string, string>
+    expect(catalogHeaders.authorization).toBe('Bearer oauth-token')
+    expect(catalogHeaders['x-opencode-org-id']).toBe('org_123')
+    expect(catalogHeaders['user-agent']).toBe('opencode/prod/2.3.0/cli')
+    expect(catalogHeaders['x-opencode-project']).toBe(DEFAULT_OPENCODE_PROJECT_ID)
+    expect(catalogHeaders['x-opencode-client']).toBe('cli')
     expect(onChanged).toHaveBeenCalledTimes(1)
 
     now += 30_000

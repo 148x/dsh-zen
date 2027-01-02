@@ -13,21 +13,36 @@ export {
   KILO_RECORD,
   ZEN_FALLBACK_MODELS,
   ZenCatalog,
+  catalogHeaders,
   parseZenModel,
   toModelInfo,
   reasoningInfo,
 } from './catalog.js'
 export {
+  DEFAULT_MAX_COMPLETION_TOKENS,
+  DEFAULT_OPENCODE_PROJECT_ID,
+  OPENCODE_USER_AGENT,
   buildHeaders,
   buildMessages,
   buildRequestBody,
   classifyError,
+  classifyErrorPayload,
+  failureError,
   gatewayFetch,
+  gatewayHeaders,
   identityFor,
+  mintSessionId,
   streamChatCompletion,
   wireVersion,
+  withPromptEnv,
 } from './wire.js'
-export type { EgressLike, ProviderID, ProviderSettingsLike, GatewayOptions, ChatStreamOptions } from './wire.js'
+export {
+  ZenCredentialError,
+  loadOpenCodeCredential,
+  resolveOpenCodeDbPath,
+} from './credentials.js'
+export type { OpenCodeCredential, CredentialLookupOptions, ZenCredentialErrorCode } from './credentials.js'
+export type { EgressLike, ProviderID, ProviderSettingsLike, GatewayOptions, ChatStreamOptions, IdentityOptions } from './wire.js'
 
 export const name = 'llm-zen'
 export const inject = ['llm', 'zenEgress']

@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'node:http'
 import net from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  normalizeSessionTag,
   openProxySocket,
   openSocks5Socket,
   parseProxyUrl,
@@ -120,6 +121,15 @@ describe('proxy URL helpers', () => {
     expect(proxyUrlFor('127.0.0.1', 8080, 'user name', 'p@ss:word')).toBe('http://user%20name:p%40ss%3Aword@127.0.0.1:8080')
     expect(proxyUrlFor('127.0.0.1', 8080, 'user', undefined)).toBe('http://user:@127.0.0.1:8080')
   })
+
+  it('normalizes session tags for headers, circuit users, and probes', () => {
+    expect(normalizeSessionTag(' session/one with spaces ')).toBe('sessiononewithspaces')
+    expect(normalizeSessionTag('abc_DEF-123.xyz')).toBe('abc_DEF-123.xyz')
+    expect(normalizeSessionTag('x'.repeat(60))).toHaveLength(48)
+    expect(normalizeSessionTag('   ')).toBeUndefined()
+    expect(normalizeSessionTag('///')).toBeUndefined()
+    expect(normalizeSessionTag(undefined)).toBeUndefined()
+  })
 })
 
 describe('openProxySocket error paths', () => {
@@ -179,13 +189,16 @@ describe('openProxySocket error paths', () => {
     }))
     const proxy = trackProxy(await startConnectProxy({ basicAuth: { username: 'alice', password: 's:cret' } }))
     const proxyUrl = `http://alice:s%3Acret@${proxy.host}:${proxy.port}`
-    const socket = await openProxySocket(proxyUrl, '127.0.0.1', target.port, false, { timeoutMs: 2_000 })
+    const socket = await openProxySocket(proxyUrl, '127.0.0.1', target.port, false, {
+      timeoutMs: 2_000, sessionTag: 'session/tag one',
+    })
     socket.write(`GET /raw-path HTTP/1.1\r\nHost: 127.0.0.1:${target.port}\r\nConnection: close\r\n\r\n`)
     const response = await readSocket(socket)
     expect(response).toContain('200 OK')
     expect(response).toContain('raw:/raw-path')
     socket.destroy()
     expect(proxy.seen[0]).toContain('Proxy-Authorization: Basic ')
+    expect(proxy.seen[0]).toContain('X-Zen-Session: sessiontagone')
     expect(proxy.seen[0]).toContain(`CONNECT 127.0.0.1:${target.port} HTTP/1.1`)
 
     const badProxy = trackProxy(await startConnectProxy({ basicAuth: { username: 'alice', password: 'other' } }))

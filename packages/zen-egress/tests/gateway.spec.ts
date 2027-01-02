@@ -144,7 +144,7 @@ describe('EgressGateway lifecycle and authentication', () => {
 })
 
 describe('EgressGateway direct routing', () => {
-  it('forwards a direct request to a local HTTP upstream and strips gateway headers', async () => {
+  it('forwards a direct request and provider auth while stripping gateway headers', async () => {
     const seen: Array<{ method?: string; url?: string; headers: http.IncomingHttpHeaders; body: string }> = []
     const upstream = trackHttp(await startHttpServer((req, res, body) => {
       seen.push({ method: req.method, url: req.url, headers: req.headers, body: body.toString('utf8') })
@@ -156,6 +156,7 @@ describe('EgressGateway direct routing', () => {
       method: 'POST',
       headers: {
         authorization: 'Bearer secret',
+        'x-zen-upstream-authorization': 'Bearer provider-token',
         'x-zen-target': `${upstream.url}/v1/chat?x=1`,
         'x-zen-provider': 'opencode-zen',
         'x-zen-model': 'model-a',
@@ -175,7 +176,8 @@ describe('EgressGateway direct routing', () => {
     expect(seen[0]?.headers['x-custom']).toBe('keep-me')
     expect(seen[0]?.headers['content-type']).toBe('application/json')
     expect(seen[0]?.headers['accept-encoding']).toBe('identity')
-    expect(seen[0]?.headers.authorization).toBeUndefined()
+    expect(seen[0]?.headers.authorization).toBe('Bearer provider-token')
+    expect(seen[0]?.headers['x-zen-upstream-authorization']).toBeUndefined()
     expect(seen[0]?.headers['x-zen-target']).toBeUndefined()
     expect(seen[0]?.headers['x-zen-provider']).toBeUndefined()
     expect(seen[0]?.headers['x-zen-model']).toBeUndefined()
@@ -414,6 +416,7 @@ describe('EgressGateway proxy routing', () => {
         authorization: 'Bearer t',
         'x-zen-target': `${target.url}/proxied?q=1`,
         'x-zen-provider': 'opencode-zen',
+        'x-zen-session': 'warp-session',
         'x-custom': 'keep',
       },
       body: '{"a":1}',
@@ -422,6 +425,7 @@ describe('EgressGateway proxy routing', () => {
     expect(reply.headers['x-proxied']).toBe('yes')
     expect(reply.body).toBe('through-proxy')
     expect(proxy.seen[0]).toContain(`CONNECT 127.0.0.1:${target.port} HTTP/1.1`)
+    expect(proxy.seen[0]).not.toContain('X-Zen-Session:')
     expect(records[0]?.url).toBe('/proxied?q=1')
     expect(records[0]?.body).toBe('{"a":1}')
     expect(records[0]?.headers['x-custom']).toBe('keep')
@@ -430,6 +434,38 @@ describe('EgressGateway proxy routing', () => {
     expect(records[0]?.headers['x-zen-target']).toBeUndefined()
     expect(records[0]?.headers['x-zen-provider']).toBeUndefined()
     expect(entries[0]).toMatchObject({ status: 202, route: 'warp', reason: 'selected', ip: '198.51.100.4' })
+  })
+
+  it('passes the normalized session tag to the Tor bridge CONNECT request', async () => {
+    const target = trackHttp(await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end('tor-ok')
+    }))
+    const proxy = trackProxy(await startConnectProxy())
+    const snapshot: EgressSnapshot = {
+      mode: 'tor', phase: 'ready', exitIp: '198.51.100.5',
+      tor: { httpUrl: proxy.url, socksUrl: 'socks5://127.0.0.1:9050' },
+    }
+    const gateway = await makeGateway({
+      token: 't',
+      snapshot: () => snapshot,
+      decide: () => ({
+        route: 'tor', reason: 'selected', host: '127.0.0.1', proxyUrl: proxy.url,
+      }),
+    })
+    const reply = await requestGateway(gateway, {
+      method: 'GET',
+      headers: {
+        authorization: 'Bearer t',
+        'x-zen-target': `${target.url}/tor`,
+        'x-zen-provider': 'opencode-zen',
+        'x-zen-session': 'session tag/one',
+      },
+    })
+    expect(reply.status).toBe(200)
+    expect(reply.body).toBe('tor-ok')
+    expect(proxy.seen[0]).toContain(`CONNECT 127.0.0.1:${target.port} HTTP/1.1`)
+    expect(proxy.seen[0]).toContain('X-Zen-Session: sessiontagone')
   })
 
   it('maps proxy failures to 502', async () => {

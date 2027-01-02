@@ -9,7 +9,7 @@ import { ensureDependency, findDependency } from './deps.js'
 import { torChildEnv } from './env.js'
 import { resolveAsset, type PinnedAssetID, type TorTransportAssetID } from './manifest.js'
 import { spawnSupervised, stopSupervisedPid, tailLogLines, type ManagedChild } from './supervisor.js'
-import { openSocks5Socket } from './transport.js'
+import { normalizeSessionTag, openSocks5Socket } from './transport.js'
 import { pickFreePort, runProcess, sleep } from './util.js'
 import { probeTorExit } from './verify.js'
 import type { Installing, RotationOutcome, TorEndpoint } from './types.js'
@@ -151,16 +151,18 @@ export function nextTorCircuitUser(): string {
  * IP without any per-request circuit churn.
  */
 export function sessionCircuitUser(sessionTag: string | undefined, epoch = 0): string | undefined {
-  if (sessionTag === undefined || sessionTag.trim().length === 0) return undefined
-  const digest = createHash('sha256').update(`zen-session\u0000${sessionTag}`).digest('hex')
+  const normalized = normalizeSessionTag(sessionTag)
+  if (normalized === undefined) return undefined
+  const digest = createHash('sha256').update(`zen-session\u0000${normalized}`).digest('hex')
   return `zs${epoch.toString(36)}${digest.slice(0, 20)}`
 }
 
 export class TorHttpBridge {
   private server: Server | undefined
   private circuitUser = currentTorCircuitUser()
-  private rotationEpoch = 0
-  private readonly streams = new Set<Duplex>()
+  private globalEpoch = 0
+  private readonly sessionEpochs = new Map<string, number>()
+  private readonly streams = new Map<Duplex, string | undefined>()
   port = 0
   url = ''
 
@@ -170,7 +172,29 @@ export class TorHttpBridge {
     this.circuitUser = user
     // Bump the epoch so per-session circuit users change too; otherwise a
     // global NEWNYM leaves every session's existing circuit in place.
-    this.rotationEpoch += 1
+    this.globalEpoch += 1
+  }
+
+  /** Advance one session's circuit epoch without disturbing other sessions. */
+  prepareSessionRotation(sessionTag: string): boolean {
+    const normalized = normalizeSessionTag(sessionTag)
+    if (normalized === undefined) return false
+    this.sessionEpochs.set(normalized, (this.sessionEpochs.get(normalized) ?? 0) + 1)
+    this.dropTunnels(normalized)
+    return true
+  }
+
+  /** Advance the global epoch and drop every tunnel (global rotation). */
+  prepareGlobalRotation(user?: string): void {
+    if (user !== undefined) this.circuitUser = user
+    this.globalEpoch += 1
+    this.dropTunnels()
+  }
+
+  private epochFor(sessionTag: string | undefined): number {
+    const normalized = normalizeSessionTag(sessionTag)
+    if (normalized === undefined) return this.globalEpoch
+    return this.globalEpoch + (this.sessionEpochs.get(normalized) ?? 0)
   }
 
   async start(): Promise<void> {
@@ -191,11 +215,19 @@ export class TorHttpBridge {
     this.url = `http://127.0.0.1:${this.port}`
   }
 
-  dropTunnels(): void {
-    for (const socket of this.streams) {
+  dropTunnels(sessionTag?: string): void {
+    const normalized = sessionTag === undefined ? undefined : normalizeSessionTag(sessionTag)
+    for (const [socket, owner] of this.streams) {
+      if (sessionTag !== undefined && owner !== normalized) continue
       try { socket.destroy() } catch { /* ignore */ }
+      this.streams.delete(socket)
     }
-    this.streams.clear()
+    if (sessionTag === undefined) this.streams.clear()
+  }
+
+  private trackStream(socket: Duplex, sessionTag: string | undefined): void {
+    this.streams.set(socket, normalizeSessionTag(sessionTag))
+    socket.once('close', () => { this.streams.delete(socket) })
   }
 
   async close(): Promise<void> {
@@ -210,12 +242,13 @@ export class TorHttpBridge {
   }
 
   private async openTunnel(host: string, port: number, sessionTag?: string): Promise<net.Socket> {
+    const normalized = normalizeSessionTag(sessionTag)
     return openSocks5Socket({
       socksHost: '127.0.0.1',
       socksPort: this.socksPort,
       targetHost: host,
       targetPort: port,
-      username: sessionCircuitUser(sessionTag, this.rotationEpoch) ?? this.circuitUser,
+      username: sessionCircuitUser(normalized, this.epochFor(normalized)) ?? this.circuitUser,
       password: 'x',
       timeoutMs: 20_000,
     })
@@ -245,8 +278,8 @@ export class TorHttpBridge {
       this.streams.delete(client)
       this.streams.delete(upstream)
     }
-    this.streams.add(client)
-    this.streams.add(upstream)
+    this.trackStream(client, sessionTag)
+    this.trackStream(upstream, sessionTag)
     client.once('error', () => { upstream.destroy(); cleanup() })
     upstream.once('error', () => { client.destroy(); cleanup() })
     client.once('close', () => { upstream.destroy(); cleanup() })
@@ -275,8 +308,11 @@ export class TorHttpBridge {
     try {
       const host = target.hostname.replace(/^\[|\]$/g, '')
       const port = target.port ? Number(target.port) : 80
-      const sessionTag = typeof req.headers['x-zen-session'] === 'string' ? req.headers['x-zen-session'] : undefined
+      const sessionTag = typeof req.headers['x-zen-session'] === 'string'
+        ? normalizeSessionTag(req.headers['x-zen-session'])
+        : undefined
       const socket = await this.openTunnel(host, port, sessionTag)
+      this.trackStream(socket, sessionTag)
       const headers = { ...req.headers }
       delete headers['proxy-connection']
       const upstreamReq = (await import('node:http')).request({
@@ -309,13 +345,18 @@ export class TorHttpBridge {
  */
 function sessionTagOfRequest(req: IncomingMessage): string | undefined {
   const header = req.headers['x-zen-session']
-  if (typeof header === 'string' && header.trim().length > 0) return header
+  if (typeof header === 'string') {
+    const normalized = normalizeSessionTag(header)
+    if (normalized !== undefined) return normalized
+  }
   const auth = req.headers['proxy-authorization']
   if (typeof auth === 'string' && auth.toLowerCase().startsWith('basic ')) {
     try {
       const decoded = Buffer.from(auth.slice(6).trim(), 'base64').toString('utf8')
-      const user = decoded.slice(0, decoded.indexOf(':'))
-      if (user.length > 0 && user.length <= 200) return user
+      const colon = decoded.indexOf(':')
+      const user = colon >= 0 ? decoded.slice(0, colon) : decoded
+      const normalized = normalizeSessionTag(user)
+      if (normalized !== undefined) return normalized
     } catch { /* fall through to the default circuit */ }
   }
   return undefined
@@ -605,15 +646,19 @@ export class TorManager {
   /** Warm Tor daemon reuse: if a tunnel already exists, just return it. */
   get existing(): TorTunnel | undefined { return this.current }
 
-  async probe(exitSocksPort?: number, timeoutMs = 8_000): Promise<{ ok: true; ip: string } | { ok: false; error: string }> {
+  async probe(
+    exitSocksPort?: number,
+    timeoutMs = 8_000,
+    sessionTag?: string,
+  ): Promise<{ ok: true; ip: string } | { ok: false; error: string }> {
     const port = exitSocksPort ?? this.current?.socksPort ?? this.lastSocksPort
     if (!port) return { ok: false, error: 'Tor SOCKS port unavailable' }
     const bridge = this.bridge
-    if (bridge && port === this.bridgePort()) return probeTorExit(bridge.url, timeoutMs)
+    if (bridge && port === this.bridgePort()) return probeTorExit(bridge.url, timeoutMs, undefined, sessionTag)
     const temp = new TorHttpBridge(port)
     try {
       await temp.start()
-      return await probeTorExit(temp.url, timeoutMs)
+      return await probeTorExit(temp.url, timeoutMs, undefined, sessionTag)
     } finally {
       await temp.close()
     }
@@ -649,20 +694,30 @@ export class TorManager {
     })
   }
 
-  async rotate(options: { ipBefore: string | null; isBurned: (ip: string) => boolean | Promise<boolean> }): Promise<RotationOutcome> {
+  async rotate(options: {
+    ipBefore: string | null
+    isBurned: (ip: string) => boolean | Promise<boolean>
+    sessionTag?: string
+  }): Promise<RotationOutcome> {
     const steps: string[] = [`ip_before=${options.ipBefore ?? 'unknown'}`]
     const tunnel = this.current
     if (!tunnel) return { status: 'failed', ipBefore: options.ipBefore, ipAfter: null, steps, step: 'mode', error: 'Tor tunnel is not running.' }
+    const sessionTag = normalizeSessionTag(options.sessionTag)
+    if (options.sessionTag !== undefined && sessionTag === undefined) {
+      return { status: 'failed', ipBefore: options.ipBefore, ipAfter: null, steps, step: 'session', error: 'Session tag is not valid for per-session circuit rotation.' }
+    }
     let cookie: string
     try { cookie = readFileSync(tunnel.cookiePath).toString('hex') } catch {
       return { status: 'failed', ipBefore: options.ipBefore, ipAfter: null, steps, step: 'setconf', error: 'no Tor control auth cookie' }
     }
     const excluded = await this.options.burnExcluded?.() ?? []
     const v4 = excluded.filter(ip => /^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip))
+    // Per-session rotation changes only that session's SOCKS auth circuit
+    // identity; a global NEWNYM would also churn every other session's exits.
     const commands = [
       `AUTHENTICATE ${cookie}`,
       v4.length > 0 ? `SETCONF ExcludeExitNodes=${v4.join(',')}` : 'RESETCONF ExcludeExitNodes',
-      'SIGNAL NEWNYM',
+      ...(sessionTag === undefined ? ['SIGNAL NEWNYM'] : []),
       'QUIT',
     ]
     let response: string
@@ -676,22 +731,29 @@ export class TorManager {
     const beforeClose = closingIndex >= 0 ? lines.slice(0, closingIndex) : lines
     const okLines = beforeClose.filter(line => line.startsWith('250 OK')).length
     const rejected = beforeClose.filter(line => /^[45]\d\d /.test(line))
-    if (okLines < 3 || rejected.length > 0 || closingIndex < 0) {
+    const expectedOk = sessionTag === undefined ? 3 : 2
+    if (okLines < expectedOk || rejected.length > 0 || closingIndex < 0) {
       steps.push('setconf=refused')
       return {
         status: 'failed', ipBefore: options.ipBefore, ipAfter: null, steps, step: 'setconf',
-        error: `Tor refused the new circuit request (${rejected[0] ?? (closingIndex < 0 ? 'missing closing connection' : `${okLines}/3 OK`)}).`,
+        error: `Tor refused the new circuit request (${rejected[0] ?? (closingIndex < 0 ? 'missing closing connection' : `${okLines}/${expectedOk} OK`)}).`,
       }
     }
     steps.push(`setconf=ok excluded=${v4.length}`)
-    const circuit = nextTorCircuitUser()
-    this.bridge?.setCircuitUser(circuit)
-    this.bridge?.dropTunnels()
-    steps.push(`circuit=${circuit}`)
+    if (sessionTag !== undefined) {
+      if (!this.bridge?.prepareSessionRotation(sessionTag)) {
+        return { status: 'failed', ipBefore: options.ipBefore, ipAfter: null, steps, step: 'bridge', error: 'Tor HTTP bridge is not running.' }
+      }
+      steps.push(`session=${sessionTag}`)
+    } else {
+      const circuit = nextTorCircuitUser()
+      this.bridge?.prepareGlobalRotation(circuit)
+      steps.push(`circuit=${circuit}`)
+    }
     let latest: string | undefined
     let lastError = 'Tor did not answer after the new circuit.'
     for (let attempt = 0; attempt < 30; attempt++) {
-      const result = await this.probe(tunnel.socksPort, 8_000)
+      const result = await this.probe(tunnel.socksPort, 8_000, sessionTag)
       if (result.ok) {
         latest = result.ip
         if (!options.ipBefore || result.ip !== options.ipBefore) break

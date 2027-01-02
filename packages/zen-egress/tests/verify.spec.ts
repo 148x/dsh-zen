@@ -177,6 +177,17 @@ describe('probeTorExit', () => {
     })
   })
 
+  it('forwards the session tag to both Tor check and trace probes', async () => {
+    mocks.proxyHttpRequest
+      .mockResolvedValueOnce(fakeResponse(503))
+      .mockResolvedValueOnce(fakeResponse(200, 'ip=198.51.100.71\n'))
+    expect(await probeTorExit('http://127.0.0.1:40100', 3_000, undefined, 'card-7')).toEqual({
+      ok: true, ip: '198.51.100.71',
+    })
+    expect(mocks.proxyHttpRequest.mock.calls[0]?.[2]).toMatchObject({ sessionTag: 'card-7' })
+    expect(mocks.proxyHttpRequest.mock.calls[1]?.[2]).toMatchObject({ sessionTag: 'card-7' })
+  })
+
   it('rejects Tor check responses that are not verified or invalid JSON', async () => {
     mocks.proxyHttpRequest.mockResolvedValueOnce(fakeResponse(200, JSON.stringify({ IsTor: false, IP: '203.0.113.44' })))
     const notTor = await probeTorExit('http://127.0.0.1:40100')

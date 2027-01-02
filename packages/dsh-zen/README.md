@@ -8,15 +8,19 @@ DSH profile:
 
 | Row ID | Package | Config |
 | --- | --- | --- |
-| `zen-egress` | `dsh-zen-egress` | full `Config` defaults (`mode: direct`, timeouts, rotation, provider URLs/flags) |
+| `zen-egress` | `dsh-zen-egress` | full 26-field `Config` defaults (`mode: direct`, `fallbackChain: [warp, tor]`, `fallbackAfterLimits: 5`, timeouts, rotation/probe flags, provider URLs) |
 | `llm-zen` | `dsh-zen-llm` | none |
 | `zen-client` | `dsh-zen-client` | none |
 
 The `zen-egress` row id is the host settings namespace read by the client via
 `ctx.configForms.get('zen-egress')`. The client exposes the native `dsh-zen`
-settings section; `/larp` returns success and the client listener opens that
-section via `settingsNavigation`. Settings UI edits write the flat `zen-egress` host
-namespace fields.
+settings section with all 26 flat fields plus live status (mode, phase,
+technique, exit IP, exit health, fallback chain, readiness); `/larp` returns
+success and the client listener opens that section via `settingsNavigation`.
+Settings UI edits write the flat `zen-egress` host namespace fields. The
+bundled defaults use `opencodeZenBaseUrl: https://opencode.ai/inference/openai/v1`
+and enable `identityRotation`, `fingerprintRotation`, `rotatePoolCheck`, and
+`impersonateTls`.
 
 The `dsh-zen` package manifest declares `dsh.bundle.patch`. Dependencies use
 the pnpm `workspace:*` protocol for workspace development; `pnpm pack` and
@@ -42,4 +46,7 @@ dsh --profile zen
 ```
 
 See the repository [README](../../README.md) for setup, configuration, egress
-semantics, provider warnings, and known implementation gaps.
+semantics, the OpenCode OAuth credential requirement, provider warnings, and
+known implementation gaps. Researched non-native egress alternatives are in
+[docs/alternatives.md](../../docs/alternatives.md), and repository rules are in
+[project.md](../../project.md).
