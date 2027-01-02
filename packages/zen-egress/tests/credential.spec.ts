@@ -61,13 +61,21 @@ describe('egress credential loader', () => {
       credentialId: 'cred_1',
       expiresAt: 1_800_000_000_000,
     })
-    expect(() => loadOpenCodeCredential({ dbPath: join(dbPath, 'missing.db'), now: 1_700_000_000_000 }))
-      .toMatchObject({ code: 'ZEN_AUTH_MISSING' })
+    let missing: unknown
+    try {
+      loadOpenCodeCredential({ dbPath: join(dbPath, 'missing.db'), now: 1_700_000_000_000 })
+    } catch (error) {
+      missing = error
+    }
+    expect(missing).toBeInstanceOf(ZenCredentialError)
+    expect((missing as ZenCredentialError).code).toBe('ZEN_AUTH_MISSING')
+    let expired: unknown
     try {
       loadOpenCodeCredential({ dbPath, now: 1_900_000_000_000 })
     } catch (error) {
-      expect(error).toBeInstanceOf(ZenCredentialError)
-      expect((error as ZenCredentialError).code).toBe('ZEN_AUTH_EXPIRED')
+      expired = error
     }
+    expect(expired).toBeInstanceOf(ZenCredentialError)
+    expect((expired as ZenCredentialError).code).toBe('ZEN_AUTH_EXPIRED')
   })
 })

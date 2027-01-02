@@ -117,8 +117,8 @@ describe('EgressHistoryStore', () => {
       rotations: [
         null,
         { at: 'bad', mode: 'warp', status: 'rotated', ipBefore: null, ipAfter: null },
-        { at: 10, mode: 'tor', status: 'rotated', ipBefore: null, ipAfter: '203.0.113.2', retryAfterMs: 50, probeVerdict: 'limited' },
         { at: 11, mode: 'tor', status: 'failed', ipBefore: null, ipAfter: null, probeVerdict: 'bogus' },
+        { at: 10, mode: 'tor', status: 'rotated', ipBefore: null, ipAfter: '203.0.113.2', retryAfterMs: 50, probeVerdict: 'limited' },
       ],
       burned: [
         { ip: '203.0.113.9' },
