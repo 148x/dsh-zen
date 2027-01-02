@@ -131,16 +131,16 @@ function parseBodyRetryHints(bodyText: string, observedAt: number): PoolRetryHin
   try {
     const value: unknown = JSON.parse(bodyText)
     parsed = asRecord(value)
-    if (parsed === undefined) {
-      const lines = bodyText.split(/\r?\n/)
-      for (const line of lines) {
-        const data = line.startsWith('data:') ? line.slice(5).trim() : line.trim()
-        if (!data.startsWith('{')) continue
-        try { parsed = asRecord(JSON.parse(data)) } catch { /* try next line */ }
-        if (parsed !== undefined) break
-      }
+  } catch { /* not a single JSON body; try SSE data lines */ }
+  if (parsed === undefined) {
+    const lines = bodyText.split(/\r?\n/)
+    for (const line of lines) {
+      const data = line.startsWith('data:') ? line.slice(5).trim() : line.trim()
+      if (!data.startsWith('{')) continue
+      try { parsed = asRecord(JSON.parse(data)) } catch { /* try next line */ }
+      if (parsed !== undefined) break
     }
-  } catch { /* fall through to text patterns */ }
+  }
   if (parsed !== undefined) {
     const errorRecord = asRecord(parsed.error)
     const records = errorRecord === undefined ? [parsed] : [parsed, errorRecord]
