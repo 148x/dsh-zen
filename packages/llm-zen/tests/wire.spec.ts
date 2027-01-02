@@ -279,6 +279,27 @@ describe('error classification', () => {
     expect(kilo.failure.code).toBe('RATE_LIMIT')
   })
 
+  it('parses retry-after-ms, reset duration phrases, and retry-after dates', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2027-01-02T04:02:50.000Z'))
+      const body = '{"error":{"type":"FreeUsageLimitError","message":"free limit"}}'
+      const millis = classifyError(429, body, new Headers({ 'retry-after-ms': '4459000', 'retry-after': '10' }), 'https://opencode.ai/inference/openai/v1/chat/completions')
+      expect(millis.failure).toMatchObject({ code: 'FREE_USAGE_LIMIT', providerRetryAfterMs: 4_459_000 })
+
+      const phrase = classifyError(429, '{"error":{"type":"FreeUsageLimitError","message":"Resets in 1h 15m."}}', new Headers(), 'https://opencode.ai/inference/openai/v1/chat/completions')
+      expect(phrase.failure).toMatchObject({ code: 'FREE_USAGE_LIMIT', providerRetryAfterMs: 4_500_000 })
+
+      const date = classifyError(429, body, new Headers({ 'retry-after': new Date(Date.now() + 30_000).toUTCString() }), 'https://opencode.ai/inference/openai/v1/chat/completions')
+      expect(date.failure).toMatchObject({ code: 'FREE_USAGE_LIMIT', providerRetryAfterMs: 30_000 })
+
+      const generic = classifyError(429, '{"error":{"type":"RateLimitError","message":"try again in 250ms"}}', new Headers(), 'https://opencode.ai/inference/openai/v1/chat/completions')
+      expect(generic.failure).toMatchObject({ code: 'RATE_LIMIT', providerRetryAfterMs: 250 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('maps common HTTP and in-band failures to stable codes', () => {
     expect(classifyError(401, 'unauthorized', new Headers(), 'https://opencode.ai').failure.code).toBe('AUTH')
     expect(classifyError(402, 'quota exceeded', new Headers(), 'https://opencode.ai').failure.code).toBe('QUOTA')

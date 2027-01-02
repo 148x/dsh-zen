@@ -15,7 +15,8 @@ DSH profile:
 The `zen-egress` row id is the host settings namespace read by the client via
 `ctx.configForms.get('zen-egress')`. The client exposes the native `dsh-zen`
 settings section with all 26 flat fields plus live status (mode, phase,
-technique, exit IP, exit health, fallback chain, readiness); `/larp` returns
+technique, exit IP, exit health, shared-pool `retryAfterMs`/`poolLimitResetAt`,
+fallback chain, readiness); `/larp` returns
 success and the client listener opens that section via `settingsNavigation`.
 Settings UI edits write the flat `zen-egress` host namespace fields. The
 bundled defaults use `opencodeZenBaseUrl: https://opencode.ai/inference/openai/v1`

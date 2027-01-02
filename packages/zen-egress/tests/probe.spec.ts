@@ -7,6 +7,7 @@ import {
   PROMPT_ENV,
   classifyPoolProbeResponse,
   mintProbeSessionId,
+  parsePoolRetryHints,
   poolProbeBody,
   poolProbeHeaders,
 } from '../src/probe.ts'
@@ -72,6 +73,54 @@ describe('pool probe shaping', () => {
       gatewayToken: 'gw', accessToken: 'oauth', orgId: 'org_123', sessionId,
     })
     expect(withoutTag['x-zen-session']).toBeUndefined()
+  })
+})
+
+describe('pool retry hint parsing', () => {
+  it('prefers retry-after-ms and converts retry-after seconds or dates', () => {
+    const observedAt = 1_700_000_000_000
+    expect(parsePoolRetryHints(new Headers({ 'retry-after-ms': '4459000', 'retry-after': '9' }), '', observedAt)).toEqual({
+      retryAfterMs: 4_459_000,
+      resetAt: observedAt + 4_459_000,
+    })
+    expect(parsePoolRetryHints(new Headers({ 'retry-after': '120' }), '', observedAt)).toEqual({
+      retryAfterMs: 120_000,
+      resetAt: observedAt + 120_000,
+    })
+    const date = new Date(observedAt + 90_000).toUTCString()
+    expect(parsePoolRetryHints(new Headers({ 'retry-after': date }), '', observedAt)).toEqual({
+      retryAfterMs: 90_000,
+      resetAt: observedAt + 90_000,
+    })
+  })
+
+  it('reads reset and retry fields from JSON and SSE error bodies', () => {
+    const observedAt = 1_700_000_000_000
+    expect(parsePoolRetryHints(new Headers(), JSON.stringify({
+      error: { type: 'FreeUsageLimitError', retryAfterMs: 4_459_000, resetAt: observedAt + 4_459_000 },
+    }), observedAt)).toEqual({ retryAfterMs: 4_459_000, resetAt: observedAt + 4_459_000 })
+    expect(parsePoolRetryHints(new Headers(), 'data: {"error":{"retry_after":"1h 15m"}}\n\n', observedAt)).toEqual({
+      retryAfterMs: 4_500_000,
+      resetAt: observedAt + 4_500_000,
+    })
+    expect(parsePoolRetryHints(new Headers(), JSON.stringify({
+      error: { reset_at: new Date(observedAt + 60_000).toISOString() },
+    }), observedAt)).toEqual({ retryAfterMs: 60_000, resetAt: observedAt + 60_000 })
+  })
+
+  it('reads duration phrases and ignores missing or past hints', () => {
+    const observedAt = 1_700_000_000_000
+    expect(parsePoolRetryHints(new Headers(), 'Free pool limit. Resets in 1h 15m.', observedAt)).toEqual({
+      retryAfterMs: 4_500_000,
+      resetAt: observedAt + 4_500_000,
+    })
+    expect(parsePoolRetryHints(new Headers(), 'try again in 45 seconds', observedAt)).toEqual({
+      retryAfterMs: 45_000,
+      resetAt: observedAt + 45_000,
+    })
+    expect(parsePoolRetryHints(new Headers(), 'no hint here', observedAt)).toEqual({})
+    expect(parsePoolRetryHints(new Headers({ 'retry-after': '0' }), '', observedAt)).toEqual({})
+    expect(parsePoolRetryHints(new Headers({ 'retry-after': new Date(observedAt - 1_000).toUTCString() }), '', observedAt)).toEqual({})
   })
 })
 

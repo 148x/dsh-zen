@@ -229,7 +229,7 @@ export class EgressGateway {
       req.resume()
       if (error instanceof EgressNotReadyError) {
         jsonError(res, 503, error.code, error.message, { mode: error.mode, phase: error.phase, retryable: error.retryable })
-        this.log(res, started, map.hostname, snapshot.mode, 'not-ready', provider, model)
+        this.log(res, started, map.hostname, snapshot.mode, 'not-ready', provider, model, sessionId)
       } else {
         jsonError(res, 500, 'ROUTE_FAILED', error instanceof Error ? error.message : String(error))
       }
@@ -239,7 +239,7 @@ export class EgressGateway {
       req.resume()
       const error = route.notReady
       jsonError(res, 503, error.code, error.message, { mode: error.mode, phase: error.phase, retryable: error.retryable })
-      this.log(res, started, route.host, route.route, route.reason, provider, model)
+      this.log(res, started, route.host, route.route, route.reason, provider, model, sessionId)
       return
     }
 
@@ -282,7 +282,7 @@ export class EgressGateway {
       finished = true
       clearTimeout(timer)
       res.removeListener('close', onClientClose)
-      this.logWithStatus(route, started, map.hostname, provider, model, status, snapshot)
+      this.logWithStatus(route, started, map.hostname, provider, model, status, snapshot, sessionId)
     }
 
     try {
@@ -423,7 +423,7 @@ export class EgressGateway {
     res.once('close', () => { stream.destroy(); finish() })
   }
 
-  private log(res: ServerResponse, started: number, host: string, route: EgressMode, reason: RouteReason, provider: string | undefined, model: string | undefined): void {
+  private log(res: ServerResponse, started: number, host: string, route: EgressMode, reason: RouteReason, provider: string | undefined, model: string | undefined, sessionId: string | undefined): void {
     this.options.onRequest?.({
       at: started,
       host,
@@ -434,11 +434,11 @@ export class EgressGateway {
       ...(provider ? { provider } : {}),
       ...(model ? { model } : {}),
     }, {
-      target: '', host, ...(provider ? { provider } : {}), ...(model ? { model } : {}),
+      target: '', host, ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...(sessionId ? { sessionId } : {}),
     })
   }
 
-  private logWithStatus(route: GatewayRoute, started: number, host: string, provider: string | undefined, model: string | undefined, status: number | undefined, snapshot: EgressSnapshot): void {
+  private logWithStatus(route: GatewayRoute, started: number, host: string, provider: string | undefined, model: string | undefined, status: number | undefined, snapshot: EgressSnapshot, sessionId: string | undefined): void {
     this.options.onRequest?.({
       at: started,
       host,
@@ -450,7 +450,7 @@ export class EgressGateway {
       ...(model ? { model } : {}),
       ...(snapshot.exitIp ? { ip: snapshot.exitIp } : {}),
     }, {
-      target: '', host, ...(provider ? { provider } : {}), ...(model ? { model } : {}),
+      target: '', host, ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...(sessionId ? { sessionId } : {}),
     })
   }
 }

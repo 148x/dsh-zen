@@ -11,7 +11,7 @@ import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import type { CommandInvocation } from '@deepseek-ai/dsh-commands'
 import type { RequestFinishAction, RequestFinishPayload } from '@deepseek-ai/dsh-agent'
 import { EgressGateway } from './gateway.js'
-import type { GatewayRoute } from './gateway.js'
+import type { GatewayRequestMeta, GatewayRoute } from './gateway.js'
 import { EgressHistoryStore, RotationLimiter, resolveEgressDataDir } from './persistence.js'
 import { RecoveryWaveEngine, RecoveryStrikeGate } from './recovery.js'
 import { detectFreeUsageLimit, shouldHandleLimit } from './detect.js'
@@ -42,10 +42,13 @@ import { loadOpenCodeCredential } from './credential.js'
 import {
   classifyPoolProbeResponse,
   mintProbeSessionId,
+  parsePoolRetryHints,
   poolProbeBody,
   poolProbeHeaders,
   type PoolProbeVerdict,
 } from './probe.js'
+import { SharedPoolLimitTracker, formatPoolLimitWait, type PoolLimitState } from './pool-limit.js'
+import { LatestTorSessionTracker } from './session-exit.js'
 
 export type { EgressConfig } from './config.js'
 
@@ -78,6 +81,9 @@ interface PoolProbeResult {
   readonly verdict: PoolProbeVerdict
   readonly status?: number
   readonly detail?: string
+  readonly retryAfterMs?: number
+  readonly resetAt?: number
+  readonly observedAt?: number
 }
 
 async function readLimitedResponseText(response: Response, limit = 32_768): Promise<string> {
@@ -162,6 +168,9 @@ export class EgressService extends Service {
   private recovery: RecoveryWaveEngine
   private readonly strikeGate = new RecoveryStrikeGate()
   private readonly limitStreaks = new Map<string, number>()
+  private readonly poolLimits = new SharedPoolLimitTracker()
+  private poolLimitWindowSeen = false
+  private readonly torSessions = new LatestTorSessionTracker()
   private identityEpoch = 0
   private fingerprintEpoch = 0
   private readonly impersonateBootNonce = randomBytes(8).toString('hex')
@@ -181,7 +190,7 @@ export class EgressService extends Service {
     this.gateway = new EgressGateway({
       decide: (target, snapshot) => this.decideGateway(target, snapshot),
       snapshot: () => this.snapshot,
-      onRequest: (entry) => this.recordRequest(entry),
+      onRequest: (entry, meta) => this.recordRequest(entry, meta),
       forwardTimeoutMs: Math.max(1_000, this.config.streamFirstByteMs.get()),
       impersonate: () => this.config.impersonateTls.get() ? findDependency('impersonate', this.dataDir) : undefined,
       impersonateSeed: () => `${this.fingerprintEpoch}:${this.impersonateBootNonce}`,
@@ -343,6 +352,60 @@ export class EgressService extends Service {
     await this.directRefreshInFlight
   }
 
+  private poolLimitMessage(window: PoolLimitState): string {
+    const reset = new Date(window.resetAt).toISOString()
+    return `OpenCode free pool is refusing fresh exits until ${reset} (${formatPoolLimitWait(window.retryAfterMs)} remaining). Rotation paused to avoid burning exits; wait for reset or switch models.`
+  }
+
+  private activePoolLimitWindow(): PoolLimitState | undefined {
+    const active = this.poolLimits.active()
+    if (active !== undefined) {
+      this.poolLimitWindowSeen = true
+      return active
+    }
+    if (this.poolLimitWindowSeen) {
+      this.poolLimitWindowSeen = false
+      if (this.snapshot.step === 'pool-limit') {
+        this.logDebug('pool-limit clear reason=expired')
+        this.patch({ step: undefined, error: undefined, retryable: undefined })
+      }
+    }
+    return undefined
+  }
+
+  private clearPoolLimitWindow(reason: string): void {
+    const active = this.poolLimits.active()
+    this.poolLimits.clear()
+    this.poolLimitWindowSeen = false
+    if (active !== undefined) {
+      this.logDebug(`pool-limit clear reason=${reason} resetAt=${active.resetAt} exits=${active.exits.join(',')}`)
+    }
+    const snap = this.snapshot
+    const next: Partial<EgressSnapshot> = {}
+    if (snap.exitHealth !== undefined && snap.exitHealth !== 'ok') next.exitHealth = 'ok'
+    if (snap.step === 'pool-limit') {
+      next.step = undefined
+      next.error = undefined
+      next.retryable = undefined
+    }
+    if (Object.keys(next).length > 0) this.patch(next)
+  }
+
+  private activePoolLimitOutcome(
+    targetMode: RotationMode,
+    window: PoolLimitState,
+    ipBefore: string | null,
+    steps: string[],
+  ): RotationOutcome {
+    const error = this.poolLimitMessage(window)
+    this.patch({ exitHealth: 'limited', step: 'pool-limit', error, retryable: false })
+    this.logDebug(`rotate-skip mode=${targetMode} step=pool-limit evidence=${window.evidence} exits=${window.exits.join(',')} retryAfterMs=${window.retryAfterMs} resetAt=${window.resetAt}`)
+    return {
+      status: 'failed', ipBefore, ipAfter: null, steps: [...steps],
+      step: 'pool-limit', error, retryAfterMs: window.retryAfterMs, retryable: false,
+    }
+  }
+
   private async probeExit(): Promise<{ ok: boolean; ip?: string; error?: string }> {
     const snap = this.snapshot
     if (snap.mode === 'direct') {
@@ -365,9 +428,12 @@ export class EgressService extends Service {
     }
     const url = snap.tor?.httpUrl
     if (!url) return { ok: false, error: 'Tor HTTP bridge endpoint is missing.' }
-    const probe = await probeTorExit(url, 20_000)
+    const tag = this.torSessions.current()
+    const probe = await probeTorExit(url, 20_000, undefined, tag)
     if (probe.ok) {
-      if (!this.disposed && this.snapshot.mode === 'tor') this.patch({ exitIp: probe.ip, verifiedAt: Date.now() })
+      if (!this.disposed && this.snapshot.mode === 'tor' && this.torSessions.current() === tag) {
+        this.patch({ exitIp: probe.ip, verifiedAt: Date.now() })
+      }
       return { ok: true, ip: probe.ip }
     }
     return { ok: false, error: probe.error }
@@ -375,6 +441,7 @@ export class EgressService extends Service {
 
   private async statusPayload(): Promise<Record<string, unknown>> {
     if (this.snapshot.mode === 'direct') this.scheduleDirectExitRefresh()
+    const poolLimit = this.activePoolLimitWindow()
     const snap = this.snapshot
     const config = {
       mode: this.config.mode.get(),
@@ -417,6 +484,8 @@ export class EgressService extends Service {
       step: snap.step !== undefined ? sanitizeErrorText(snap.step) : null,
       error: snap.error !== undefined ? sanitizeErrorText(snap.error) : null,
       retryable: snap.retryable ?? null,
+      retryAfterMs: poolLimit?.retryAfterMs ?? null,
+      poolLimitResetAt: poolLimit?.resetAt ?? null,
       installing: snap.installing ?? null,
       autoSwitch: config.autoSwitch,
       fallbackChain: config.fallbackChain,
@@ -688,7 +757,12 @@ export class EgressService extends Service {
     }
   }
 
-  private recordRequest(entry: RequestLogEntry): void {
+  private recordRequest(entry: RequestLogEntry, meta: GatewayRequestMeta): void {
+    const beforeTag = this.torSessions.current()
+    const afterTag = this.torSessions.noteRequest(entry.route, meta.sessionId)
+    if (entry.route === 'tor' && afterTag !== undefined && afterTag !== beforeTag) {
+      this.logDebug(`tor-session-tag tag=${afterTag}`)
+    }
     const log = [entry, ...(this.snapshot.requestLog ?? [])].slice(0, 100)
     this.patch({ requestLog: log })
     if (entry.route !== 'direct' && this.snapshot.exitIp) {
@@ -746,13 +820,15 @@ export class EgressService extends Service {
       let ok = false
       let ip: string | undefined
       let error = 'tunnel health probe failed'
+      let probeTag: string | undefined
       if (snap.mode === 'warp' && snap.warp?.httpUrl) {
         const probe = await probeWarpTrace(snap.warp.httpUrl, 10_000)
         ok = probe.ok
         if (probe.ok) ip = probe.ip
         else error = probe.error
       } else if (snap.mode === 'tor' && snap.tor?.httpUrl) {
-        const probe = await probeTorExit(snap.tor.httpUrl, 15_000)
+        probeTag = this.torSessions.current()
+        const probe = await probeTorExit(snap.tor.httpUrl, 15_000, undefined, probeTag)
         ok = probe.ok
         if (probe.ok) ip = probe.ip
         else error = probe.error
@@ -761,7 +837,8 @@ export class EgressService extends Service {
       if (this.snapshot.mode !== snap.mode || this.snapshot.phase !== snap.phase) return
       if (ok) {
         this.watchdogFailures = 0
-        if (ip && ip !== this.snapshot.exitIp) {
+        const tagStillCurrent = snap.mode !== 'tor' || this.torSessions.current() === probeTag
+        if (ip && ip !== this.snapshot.exitIp && tagStillCurrent) {
           this.patch({ exitIp: ip, verifiedAt: Date.now() })
         }
         return
@@ -806,6 +883,7 @@ export class EgressService extends Service {
     if (mode === 'direct') {
       this.generation += 1
       this.stopWatchdog()
+      this.torSessions.clear()
       this.directRefreshAttemptAt = 0
       this.patch({
         mode: 'direct', phase: 'off', step: undefined, error: undefined, retryable: undefined,
@@ -822,6 +900,7 @@ export class EgressService extends Service {
     const gen = this.generation
     if (!isRotationMode(mode)) return this.snapshot
     this.stopWatchdog()
+    this.torSessions.clear()
     this.patch({
       mode, phase: 'starting', step: 'start', error: undefined, retryable: undefined,
       exitIp: undefined, verifiedAt: undefined, activeAt: undefined, exitHealth: undefined,
@@ -921,6 +1000,7 @@ export class EgressService extends Service {
   }
 
   private async startTor(gen: number): Promise<void> {
+    this.torSessions.clear()
     const manager = new TorManager({
       root: this.dataDir,
       bridges: this.config.torBridges.get(),
@@ -979,6 +1059,12 @@ export class EgressService extends Service {
     const attempts = probeEnabled ? Math.max(1, Math.floor(poolAttempts)) : 1
     const allSteps: string[] = []
     const firstBefore: string | null = initial.exitIp ?? null
+    const initialActive = this.activePoolLimitWindow()
+    if (initialActive !== undefined) {
+      const skipped = this.activePoolLimitOutcome(targetMode, initialActive, initial.exitIp ?? null, [])
+      await this.recordRotation(targetMode, skipped)
+      return skipped
+    }
     for (let attempt = 0; attempt < attempts; attempt++) {
       const snap = this.snapshot
       if (snap.mode !== targetMode) {
@@ -986,6 +1072,12 @@ export class EgressService extends Service {
       }
       if (snap.phase !== 'ready' && snap.phase !== 'active') {
         return { status: 'failed', ipBefore: snap.exitIp ?? null, ipAfter: null, steps: [...allSteps], step: 'not-ready', error: `The ${targetMode === 'warp' ? 'WARP' : 'Tor'} tunnel is not ready.` }
+      }
+      const active = this.activePoolLimitWindow()
+      if (active !== undefined) {
+        const skipped = this.activePoolLimitOutcome(targetMode, active, snap.exitIp ?? null, allSteps)
+        await this.recordRotation(targetMode, skipped)
+        return skipped
       }
       const reservation = await this.limiter.reserve(Math.max(1, this.config.maxRotationsPerHour.get()))
       if (!reservation.ok) {
@@ -1087,7 +1179,7 @@ export class EgressService extends Service {
         this.logDebug(`rotate mode=${targetMode} attempt=${attempt + 1}/${attempts} status=${done.status} ip=${done.ipBefore ?? '-'}->${done.ipAfter ?? '-'} probe=skipped session=${sessionTag !== undefined ? 'on' : 'off'}`)
         return done
       }
-      const probe = await this.poolGateCheck(sessionTag)
+      const probe = await this.poolGateCheck(sessionTag, outcome.ipAfter ?? this.snapshot.exitIp)
       this.patch({ exitHealth: probe.verdict === 'pass' ? 'ok' : probe.verdict === 'limited' ? 'limited' : 'unknown' })
       this.logDebug(`rotate-pool mode=${targetMode} attempt=${attempt + 1}/${attempts} ip=${outcome.ipBefore ?? '-'}->${outcome.ipAfter ?? '-'} verdict=${probe.verdict} status=${probe.status ?? '-'} session=${sessionTag !== undefined ? 'on' : 'off'}`)
       const verified: RotationOutcome = {
@@ -1097,24 +1189,56 @@ export class EgressService extends Service {
         retryable: true,
       }
       if (probe.verdict === 'pass') {
+        this.clearPoolLimitWindow('probe-pass')
         await this.recordRotation(targetMode, verified)
         return verified
       }
       if (probe.verdict === 'limited') {
+        const probeExitIp = outcome.ipAfter ?? this.snapshot.exitIp
+        const window = this.poolLimits.observeRefusal({
+          ...(probeExitIp !== undefined ? { exitIp: probeExitIp } : {}),
+          ...(probe.retryAfterMs !== undefined ? { retryAfterMs: probe.retryAfterMs } : {}),
+          ...(probe.resetAt !== undefined ? { resetAt: probe.resetAt } : {}),
+          ...(probe.observedAt !== undefined ? { observedAt: probe.observedAt } : {}),
+          source: 'probe',
+        })
+        if (window !== undefined) {
+          this.poolLimitWindowSeen = true
+          const error = this.poolLimitMessage(window)
+          const persistent: RotationOutcome = {
+            ...verified,
+            status: 'failed',
+            step: 'pool-limit',
+            error,
+            retryAfterMs: window.retryAfterMs,
+            probeVerdict: 'limited',
+            retryable: false,
+          }
+          this.patch({ exitHealth: 'limited', step: 'pool-limit', error, retryable: false })
+          await this.recordRotation(targetMode, persistent)
+          this.logDebug(`rotate-stop mode=${targetMode} step=pool-limit evidence=${window.evidence} exits=${window.exits.join(',')} retryAfterMs=${window.retryAfterMs} resetAt=${window.resetAt} ip=${outcome.ipAfter ?? 'unknown'} attempts=${attempt + 1}/${attempts}`)
+          return persistent
+        }
         if (outcome.ipAfter) await this.burnIp(outcome.ipAfter, 'free-pool-limit')
         if (attempt + 1 < attempts) {
           await this.recordRotation(targetMode, verified)
           this.ctx.logger.info(`dsh-zen: rotated exit ${outcome.ipAfter ?? 'unknown'} still hits the free-pool gate; rotating again.`)
           continue
         }
+        const resetAt = probe.resetAt
+        const retryAfterMs = resetAt !== undefined ? Math.max(0, resetAt - Date.now()) : probe.retryAfterMs
+        const resetNote = resetAt !== undefined ? ` Pool resets at ${new Date(resetAt).toISOString()}.` : ''
+        const error = `Fresh exit ${outcome.ipAfter ?? 'unknown'} still hit the free-pool limit after ${attempts} attempt(s).${resetNote}`
         const persistent: RotationOutcome = {
           ...verified,
           status: 'failed',
           step: 'pool-limit',
-          error: `Fresh exit ${outcome.ipAfter ?? 'unknown'} still hit the free-pool limit after ${attempts} attempt(s).`,
+          error,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
           probeVerdict: 'limited',
           retryable: false,
         }
+        this.patch({ exitHealth: 'limited', step: 'pool-limit', error, retryable: false })
         await this.recordRotation(targetMode, persistent)
         this.logDebug(`rotate-stop mode=${targetMode} step=pool-limit ip=${outcome.ipAfter ?? 'unknown'} attempts=${attempts}`)
         return persistent
@@ -1140,7 +1264,7 @@ export class EgressService extends Service {
   }
 
   /** Exact accepted free-pool inference probe through the live tunnel. */
-  private async poolGateCheck(gatewaySessionTag?: string): Promise<PoolProbeResult> {
+  private async poolGateCheck(gatewaySessionTag?: string, exitIp?: string): Promise<PoolProbeResult> {
     let credential: ReturnType<typeof loadOpenCodeCredential>
     try {
       credential = loadOpenCodeCredential()
@@ -1163,15 +1287,19 @@ export class EgressService extends Service {
         body: poolProbeBody(),
         signal: AbortSignal.timeout(ROTATE_POOL_CHECK_TIMEOUT_MS),
       })
+      const observedAt = Date.now()
       const text = await readLimitedResponseText(response)
       const verdict = classifyPoolProbeResponse(response.status, text)
+      const hints = parsePoolRetryHints(response.headers, text, observedAt)
       const detail = verdict === 'pass'
         ? undefined
         : sanitizeErrorText(text.replace(/\s+/g, ' ').trim()).slice(0, 200)
-      this.logDebug(`pool-probe exit=${this.snapshot.exitIp ?? 'unknown'} status=${response.status} verdict=${verdict}${detail ? ` detail=${detail.slice(0, 120)}` : ''}`)
+      this.logDebug(`pool-probe exit=${exitIp ?? this.snapshot.exitIp ?? 'unknown'} status=${response.status} verdict=${verdict}${hints.retryAfterMs !== undefined ? ` retryAfterMs=${hints.retryAfterMs}` : ''}${hints.resetAt !== undefined ? ` resetAt=${hints.resetAt}` : ''}${detail ? ` detail=${detail.slice(0, 120)}` : ''}`)
       return {
         verdict,
         status: response.status,
+        observedAt,
+        ...hints,
         ...(detail !== undefined && detail.length > 0 ? { detail } : {}),
       }
     } catch (error) {
@@ -1225,6 +1353,8 @@ export class EgressService extends Service {
     this.recovery.reset()
     this.strikeGate.reset()
     this.limitStreaks.clear()
+    this.poolLimits.reset()
+    this.poolLimitWindowSeen = false
     if (!this.disposed) this.patch({ ipUsage: [] })
   }
 
@@ -1232,7 +1362,8 @@ export class EgressService extends Service {
     const snap = this.snapshot
     if (!snap.exitIp) return { ok: false, message: 'No verified tunnel exit IP yet.' }
     if (snap.mode === 'tor') {
-      const probe = snap.tor?.httpUrl ? await probeTorExit(snap.tor.httpUrl) : { ok: false as const, error: 'Tor bridge endpoint missing.' }
+      const tag = this.torSessions.current()
+      const probe = snap.tor?.httpUrl ? await probeTorExit(snap.tor.httpUrl, 20_000, undefined, tag) : { ok: false as const, error: 'Tor bridge endpoint missing.' }
       return probe.ok
         ? { ok: true, message: `Tor exit ${probe.ip} verified by the Tor check.` }
         : { ok: false, message: probe.error }
@@ -1321,6 +1452,7 @@ export class EgressService extends Service {
       maxAttempts: Math.max(1, this.config.maxAttemptsPerWave.get()),
       retryDelayMs: Math.max(0, this.config.retryDelayMs.get()),
       beforeWave: async () => {
+        if (this.poolLimits.active() !== undefined) return
         await this.history.resetUsage()
         if (!this.disposed) this.patch({ ipUsage: [] })
         await this.burnCurrent('free-usage-limit')
@@ -1378,6 +1510,10 @@ export class EgressService extends Service {
   }
 
   private async trySwitchFallback(current: EgressMode): Promise<EgressMode | undefined> {
+    if (this.activePoolLimitWindow() !== undefined) {
+      this.logDebug(`fallback-skip from=${current} reason=pool-limit`)
+      return undefined
+    }
     for (const lane of this.fallbackLanes(current)) {
       if (this.disposed) return undefined
       this.logDebug(`fallback-try from=${current} to=${lane}`)
@@ -1403,11 +1539,14 @@ export class EgressService extends Service {
     const sessionId = agent ? String(agent.session.id) : undefined
     if (payload.reason.kind !== 'error') {
       // A success proves the current route works again; clear the streak.
-      if (sessionId !== undefined && !payload.signal.aborted) {
-        this.strikeGate.clear(sessionId)
-        this.limitStreaks.delete(sessionId)
-        if (this.snapshot.exitHealth !== undefined && this.snapshot.exitHealth !== 'ok') {
-          this.patch({ exitHealth: 'ok' })
+      if (!payload.signal.aborted) {
+        if (payload.config.provider === 'opencode-zen') this.clearPoolLimitWindow('request-success')
+        if (sessionId !== undefined) {
+          this.strikeGate.clear(sessionId)
+          this.limitStreaks.delete(sessionId)
+          if (this.snapshot.exitHealth !== undefined && this.snapshot.exitHealth !== 'ok') {
+            this.patch({ exitHealth: 'ok' })
+          }
         }
       }
       return next()
@@ -1426,8 +1565,28 @@ export class EgressService extends Service {
     if (!detection.limit && failure.code === 'FREE_USAGE_LIMIT') {
       detection = { limit: true, reason: 'adapter-free-limit' }
     }
-    this.logDebug(`request-finish provider=${provider} status=${status} code=${failure.code ?? '-'} limit=${detection.limit} reason=${detection.reason} mode=${this.snapshot.mode} session=${sessionId ?? '-'} msg=${failure.message.slice(0, 120)}`)
+    this.logDebug(`request-finish provider=${provider} status=${status} code=${failure.code ?? '-'} limit=${detection.limit} reason=${detection.reason} retryAfterMs=${failure.providerRetryAfterMs ?? '-'} mode=${this.snapshot.mode} session=${sessionId ?? '-'} msg=${failure.message.slice(0, 120)}`)
     if (detection.limit && this.snapshot.exitIp) this.patch({ exitHealth: 'limited' })
+    if (provider === 'opencode-zen' && detection.limit) {
+      this.activePoolLimitWindow()
+      const retryAfterMs = failure.providerRetryAfterMs
+      const observedAt = Date.now()
+      const resetAt = retryAfterMs !== undefined ? observedAt + retryAfterMs : undefined
+      const window = this.poolLimits.observeRefusal({
+        ...(this.snapshot.exitIp ? { exitIp: this.snapshot.exitIp } : {}),
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        ...(resetAt !== undefined ? { resetAt } : {}),
+        observedAt,
+        source: 'request',
+      })
+      if (window !== undefined) {
+        this.poolLimitWindowSeen = true
+        const error = this.poolLimitMessage(window)
+        this.patch({ exitHealth: 'limited', step: 'pool-limit', error, retryable: false })
+        this.logDebug(`recovery-skip reason=pool-limit evidence=${window.evidence} exits=${window.exits.join(',')} retryAfterMs=${window.retryAfterMs} resetAt=${window.resetAt} session=${sessionId ?? '-'} mode=${this.snapshot.mode}`)
+        return next()
+      }
+    }
     const snap = this.snapshot
     const mode = snap.mode
     // Direct mode has no tunnel to rotate. When auto-reset and auto-switch are
@@ -1492,7 +1651,7 @@ export class EgressService extends Service {
     })
     if (payload.signal.aborted || this.disposed) return next()
     const lastRotation = result.rotations.at(-1)
-    this.logDebug(`recovery action=${result.action} ok=${result.ok} reason=${result.reason ?? '-'} session=${sessionId ?? '-'} rotations=${result.rotations.length} last=${lastRotation ? `${lastRotation.status}/${lastRotation.step ?? '-'}/${lastRotation.probeVerdict ?? '-'}/retryable=${lastRotation.retryable ?? 'default'}` : '-'}`)
+    this.logDebug(`recovery action=${result.action} ok=${result.ok} reason=${result.reason ?? '-'} retryAfterMs=${result.retryAfterMs ?? '-'} session=${sessionId ?? '-'} rotations=${result.rotations.length} last=${lastRotation ? `${lastRotation.status}/${lastRotation.step ?? '-'}/${lastRotation.probeVerdict ?? '-'}/retryable=${lastRotation.retryable ?? 'default'}/retryAfterMs=${lastRotation.retryAfterMs ?? '-'}` : '-'}`)
     if (result.action === 'rotate') {
       return { kind: 'retry' }
     }

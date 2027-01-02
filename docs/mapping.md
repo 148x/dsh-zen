@@ -26,10 +26,11 @@ Living map of DSH seams and LarpCode references for the workstreams in
 - `packages/zen-egress` (`dsh-zen-egress`) implements the `zenEgress` service,
   loopback gateway, router, Direct/WARP/Tor managers, pinned dependency install
   (including Bun sidecar with `curl-impersonate` fallback), exact-shape pool
-  probe verdicts, per-session Tor circuit isolation/rotation, cyclic fallback
-  chain, rotation/recovery engine, persistence, redacted diagnostics, and slash
-  commands. Its 15 spec files cover the implemented modules; no live WARP/Tor
-  check is recorded in CI. `zenEgress.noteTokens` is called once per successful
+  probe verdicts, shared-pool persistent-limit detection with retry hints,
+  latest tagged Tor session exit probing, per-session Tor circuit
+  isolation/rotation, cyclic fallback chain, rotation/recovery engine,
+  persistence, redacted diagnostics, and slash commands. Its 17 spec files
+  cover the implemented modules; no live WARP/Tor check is recorded in CI. `zenEgress.noteTokens` is called once per successful
   stream with parsed token usage or 0. `shouldHandleLimit` filters provider,
   mode, and host in the service recovery hook.
 - `packages/dsh-zen` (`dsh-zen`) is the bundle package with

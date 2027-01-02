@@ -187,7 +187,7 @@ describe('EgressGateway direct routing', () => {
 
   it('supports a directFetch stub, custom response headers, GET, and request logging', async () => {
     const entries: RequestLogEntry[] = []
-    const metas: Array<{ target: string; host: string; provider?: string; model?: string }> = []
+    const metas: Array<{ target: string; host: string; provider?: string; model?: string; sessionId?: string }> = []
     let captured: { url: string; init: RequestInit | undefined } | undefined
     const stub: typeof fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       captured = { url: String(input), init }
@@ -242,10 +242,10 @@ describe('EgressGateway direct routing', () => {
       provider: 'opencode-zen', model: 'free-model', ip: '203.0.113.9',
     })
     expect(entries[0]?.durationMs).toBeGreaterThanOrEqual(0)
-    expect(metas[0]).toMatchObject({ host: 'example.test', provider: 'opencode-zen', model: 'free-model' })
+    expect(metas[0]).toMatchObject({ host: 'example.test', provider: 'opencode-zen', model: 'free-model', sessionId: 's1' })
   })
 
-  it('streams an upstream response through the gateway', async () => {
+  it('streams an upstream response through the gateway and logs the session id', async () => {
     const upstream = trackHttp(await startHttpServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       res.write('data: first\n\n')
@@ -254,15 +254,26 @@ describe('EgressGateway direct routing', () => {
         res.end()
       }, 30)
     }))
-    const gateway = await makeGateway({ token: 't', decide: directDecide('127.0.0.1') })
+    const metas: Array<{ sessionId?: string; provider?: string }> = []
+    const gateway = await makeGateway({
+      token: 't',
+      decide: directDecide('127.0.0.1'),
+      onRequest: (_entry, meta) => { metas.push(meta) },
+    })
     const reply = await requestGateway(gateway, {
       method: 'POST',
-      headers: { authorization: 'Bearer t', 'x-zen-target': `${upstream.url}/stream` },
+      headers: {
+        authorization: 'Bearer t',
+        'x-zen-target': `${upstream.url}/stream`,
+        'x-zen-provider': 'opencode-zen',
+        'x-zen-session': 'session-stream-1',
+      },
       body: 'request-body',
     })
     expect(reply.status).toBe(200)
     expect(reply.headers['content-type']).toBe('text/event-stream')
     expect(reply.body).toBe('data: first\n\ndata: second\n\n')
+    expect(metas[0]).toMatchObject({ provider: 'opencode-zen', sessionId: 'session-stream-1' })
   })
 
   it('rejects oversized request bodies with 413', async () => {
@@ -322,6 +333,7 @@ describe('EgressGateway fail-closed behavior', () => {
   it('returns 503 JSON when decide returns a notReady route', async () => {
     const snapshot: EgressSnapshot = { mode: 'warp', phase: 'starting', step: 'start', retryable: false }
     const entries: RequestLogEntry[] = []
+    const metas: Array<{ sessionId?: string }> = []
     const gateway = await makeGateway({
       token: 't',
       snapshot: () => snapshot,
@@ -331,12 +343,17 @@ describe('EgressGateway fail-closed behavior', () => {
         host: 'opencode.ai',
         notReady: new EgressNotReadyError(snapshot),
       }),
-      onRequest: entry => { entries.push(entry) },
+      onRequest: (entry, meta) => { entries.push(entry); metas.push(meta) },
     })
     const reply = await requestGateway(gateway, {
       method: 'GET',
-      headers: { authorization: 'Bearer t', 'x-zen-target': 'https://opencode.ai/zen/v1' },
+      headers: {
+        authorization: 'Bearer t',
+        'x-zen-target': 'https://opencode.ai/zen/v1',
+        'x-zen-session': 'session-not-ready',
+      },
     })
+    expect(metas[0]?.sessionId).toBe('session-not-ready')
     expect(reply.status).toBe(503)
     expect(reply.headers['content-type']).toBe('application/json; charset=utf-8')
     const parsed = JSON.parse(reply.body) as { error: Record<string, unknown> }

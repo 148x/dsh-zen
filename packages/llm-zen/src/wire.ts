@@ -518,15 +518,42 @@ export function classifyErrorPayload(
   return classifyFailure(payloadStatus(record, errRecord), rawText, headers, url, record)
 }
 
+function retryAfterDurationMs(text: string): number | undefined {
+  const unitPattern = /(\d+(?:\.\d+)?)\s*(ms|milliseconds?|h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)\b/gi
+  let total = 0
+  let matched = false
+  let count = 0
+  for (const match of text.matchAll(unitPattern)) {
+    if (count >= 4) break
+    const amount = Number(match[1])
+    const unit = (match[2] ?? '').toLowerCase()
+    if (!Number.isFinite(amount) || amount <= 0) continue
+    const multiplier = unit === 'ms' || unit.startsWith('millisecond') ? 1
+      : unit.startsWith('h') ? 3_600_000
+        : unit.startsWith('m') ? 60_000
+          : 1_000
+    total += amount * multiplier
+    matched = true
+    count += 1
+  }
+  if (!matched || total <= 0) return undefined
+  return Math.ceil(total)
+}
+
 function retryAfterFacts(
   headers: Headers | undefined,
   status: number | undefined,
   bodyText: string,
 ): { providerRetryAfterMs?: number } {
+  const retryAfterMsHeader = headers?.get('retry-after-ms')
+  if (retryAfterMsHeader) {
+    const millis = Number(retryAfterMsHeader)
+    if (Number.isFinite(millis) && millis > 0) return { providerRetryAfterMs: Math.ceil(millis) }
+  }
   const retryAfter = headers?.get('retry-after')
   if (retryAfter) {
     const seconds = Number(retryAfter)
-    if (Number.isFinite(seconds) && seconds > 0) return { providerRetryAfterMs: seconds * 1000 }
+    if (Number.isFinite(seconds) && seconds > 0) return { providerRetryAfterMs: Math.ceil(seconds * 1000) }
     const date = Date.parse(retryAfter)
     if (Number.isFinite(date)) {
       const delay = date - Date.now()
@@ -534,6 +561,11 @@ function retryAfterFacts(
     }
   }
   if (status === 429) {
+    const phrase = /(?:retry(?:\s+the\s+request)?\s+(?:after|in)|try\s+again\s+in|resets?\s+in)\s+([^.;\n]{1,64})/i.exec(bodyText)
+    if (phrase) {
+      const delay = retryAfterDurationMs(phrase[1] ?? '')
+      if (delay !== undefined) return { providerRetryAfterMs: delay }
+    }
     const match = /(?:retry|try again).*?(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec(?:ond)?s?|m|min(?:ute)?s?)/i.exec(bodyText)
     if (match) {
       const amount = Number(match[1])
@@ -541,7 +573,7 @@ function retryAfterFacts(
       const multiplier = unit === 'ms' || unit.startsWith('millisecond') ? 1
         : unit.startsWith('m') && !unit.startsWith('ms') ? 60_000
           : 1000
-      if (Number.isFinite(amount) && amount > 0) return { providerRetryAfterMs: amount * multiplier }
+      if (Number.isFinite(amount) && amount > 0) return { providerRetryAfterMs: Math.ceil(amount * multiplier) }
     }
   }
   return {}

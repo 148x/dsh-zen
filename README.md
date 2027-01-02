@@ -263,7 +263,9 @@ to another WARP protocol. Plain HTTP destinations under WARP fail closed.
   SOCKS authentication, so parallel sessions can use different exit IPs.
   Per-session recovery rotation advances only that session's circuit epoch and
   probes with the same session tag; global rotation uses `SIGNAL NEWNYM`.
-  WARP shares one tunnel exit across sessions.
+  Watchdog, manual `/probe`, and wrong-route Tor checks reuse the latest tagged
+  session circuit, and untagged probes do not overwrite the reported session
+  exit. WARP shares one tunnel exit across sessions.
 - **Limit handling:** when `opencode.ai` returns HTTP 429 or 403 naming
   `FreeUsageLimitError`, the recovery hook resets local usage counters, burns
   the current exit, rotates the tunnel, and optionally queues a hidden
@@ -272,7 +274,15 @@ to another WARP protocol. Plain HTTP destinations under WARP fail closed.
   `auth`, `shape`, `rate-limit`, and `error`: only `pass` verifies an exit, and
   only `limited` burns or rotates one. Non-exit verdicts stop recovery without
   spending rotation budget or queuing another `continue`.
-  `BudgetLimit` and `GoUsageLimitError` are treated as account-scoped and
+  Retry hints are read from `retry-after-ms`, `retry-after` seconds or HTTP
+  date, JSON/SSE retry/reset fields, and duration phrases such as
+  `Resets in 1h 15m`. Two distinct exits refusing with matching reset hints
+  within 5 seconds, or two distinct exits refusing within 5 minutes, confirm a
+  provider-wide shared-pool limit. While that window is active the service
+  stops rotation, exit burning, and fallback switching, reports `step:
+  pool-limit` with `retryAfterMs` and `poolLimitResetAt`, and resumes after
+  reset expiry or a successful pass/request. `BudgetLimit` and
+  `GoUsageLimitError` are treated as account-scoped and
   ignored. Recovery waves are capped at 5 attempts per wave by default, run
   one at a time, and share the persisted rolling-hour rotation cap of 30 per
   hour. After `fallbackAfterLimits` consecutive limits for a session (default
@@ -301,7 +311,9 @@ to another WARP protocol. Plain HTTP destinations under WARP fail closed.
 - **Pool check on rotate:** `rotatePoolCheck` (default `true`) tests each new
   exit against the free-pool gate with one bounded streaming probe. A verified
   `pass` completes rotation; a `limited` verdict burns that exit and rotates
-  again (up to 3 attempts per rotate call). `shape`, `auth`, `rate-limit`, and
+  again (up to 3 attempts per rotate call), unless a shared-pool window is
+  already active or confirmed across distinct exits, in which case rotation
+  stops without burning the confirming exit. `shape`, `auth`, `rate-limit`, and
   `error` verdicts stop with a non-retryable outcome instead of burning exits.
 
 - **Resilience and diagnostics:** dependency installs are lock-protected and
@@ -320,9 +332,9 @@ to another WARP protocol. Plain HTTP destinations under WARP fail closed.
 
 - **Status:** `/status`, `/route <url>`, `/probe [url]`, `/history`, and
   `/diagnostics` report the active route, phase, step, active technique, exit
-  IP, exit health, fallback chain, auto-switch state, readiness checklist,
-  rotation history with probe verdicts, burned IPs, per-IP usage, and redacted
-  debug data. `/probe` with no argument verifies the current exit; with a URL
+  IP, exit health, fallback chain, auto-switch state, shared-pool status
+  (`retryAfterMs`, `poolLimitResetAt`), readiness checklist, rotation history
+  with probe verdicts, burned IPs, per-IP usage, and redacted debug data. `/probe` with no argument verifies the current exit; with a URL
   it probes that target through the active route. Diagnostics redact proxy
   credentials, bearer tokens, API-key-shaped strings, and token fields. They
   do not include prompts, request bodies, or API keys by default. The native
@@ -387,6 +399,8 @@ to another WARP protocol. Plain HTTP destinations under WARP fail closed.
 - **Windows ARM64:** no pinned WARP or Tor helper assets; Direct only.
 - **No "unlimited" claim:** free pools enforce provider quotas and terms, and
   rotation may not overcome account-, session-, or fingerprint-bound limits.
+  Provider-wide shared-pool refusals pause rotation and fail with
+  `pool-limit` until reset; recovery does not burn exits against them.
 
 ## 💻 Command line
 

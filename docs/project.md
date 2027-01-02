@@ -27,19 +27,28 @@ License: MIT
 - Persistence currently resolves to
   `$DSH_HOME/data/zen/egress` (`history.json`, `rotations.json`, managed
   dependencies, tunnel state).
-- `packages/zen-egress/tests` contains 15 unit spec files and
-  `packages/llm-zen/tests` contains 2 spec files covering wire shaping,
-  identity, credentials, probe classification, per-session Tor circuits,
-  persistence, recovery, streaming, and catalog behavior. There are no recorded
-  automated live WARP/Tor network checks or automated real DSH composition
-  integration tests.
+- `packages/zen-egress/tests` contains 17 unit spec files and
+  `packages/llm-zen/tests` contains 2 spec files covering wire shaping and
+  retry-hint classification, identity, credentials, probe classification,
+  shared-pool limit tracking, latest Tor session exit tracking, per-session Tor
+  circuits, persistence, recovery, streaming, and catalog behavior. There are
+  no recorded automated live WARP/Tor network checks or automated real DSH
+  composition integration tests.
 - OpenCode Zen free requests require the active OpenCode OAuth credential
   (loaded read-only from the local OpenCode database, including its organization
   id), the OpenCode CLI wire shape, and an `<env>` / `Working directory:` block
   in the leading system prompt. Kilo Free stays keyless. The exact free-pool
   probe classifies responses as `pass`, `limited`, `auth`, `shape`,
   `rate-limit`, or `error`; only `pass` verifies an exit and only `limited`
-  burns or rotates one.
+  burns or rotates one. Two distinct exits with matching reset hints within
+  5 seconds, or two distinct exits refused within 5 minutes, confirm a
+  provider-wide shared-pool limit; the service then pauses rotation, exit
+  burning, and fallback switching, reports `retryAfterMs` and
+  `poolLimitResetAt`, and clears the window on reset expiry, a successful
+  probe, or a successful provider request. Retry hints come from
+  `retry-after-ms`, `retry-after`, JSON/SSE fields, and duration phrases.
+  Tor watchdog, manual probe, and wrong-route checks reuse the latest tagged
+  session circuit so untagged probes do not overwrite the session exit.
 - Manual DSH smoke check: DSH `0.4.1-alpha.1` with the `zen` profile loaded
   a CI `dsh-zen-packages` artifact, composed `zen-egress`, `llm-zen`, and
   `zen-client`, rendered the native `dsh-zen` settings section, opened it from
